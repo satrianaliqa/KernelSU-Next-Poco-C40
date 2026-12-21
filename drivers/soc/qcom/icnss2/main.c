@@ -1254,7 +1254,7 @@ static int icnss_driver_event_register_driver(struct icnss_priv *priv,
 
 power_off:
 	icnss_hw_power_off(priv);
-	icnss_schedule_probe_retry(priv);
+	icnss_schedule_probe_retry(priv, ret);
 out:
 	return ret;
 }
