@@ -1,9 +1,12 @@
+#!/sbin/sh
 ### AnyKernel3 Ramdisk Mod Script
 ## osm0sis @ xda-developers
+## POCO C40 (frost / JLQ JR510) KernelSU-Next + SUSFS installer
 
 ### AnyKernel setup
+# global properties
 properties() { '
-kernel.string=POCO C40 (frost) KernelSU-Next + SUSFS v2.4.0
+kernel.string=__KERNEL_STRING__
 do.devicecheck=1
 do.modules=0
 do.systemless=0
@@ -35,6 +38,8 @@ PATCH_VBMETA_FLAG=auto;
 . tools/ak3-core.sh;
 
 # boot install (Header v3 / A/B: replace Image.gz only, preserve stock/TWRP ramdisk)
+ui_print "- POCO C40 (frost) detected; preserving existing ramdisk...";
 split_boot;
 flash_boot;
+ui_print "- Done! Reboot system and install KernelSU-Next Manager APK.";
 ## end boot install

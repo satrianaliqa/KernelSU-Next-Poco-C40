@@ -1,0 +1,359 @@
+name: POCO C40 kernel CI
+
+on:
+  push:
+    branches:
+      - "**"
+    paths-ignore:
+      - "**.md"
+      - ".github/copilot-instructions.md"
+      - ".github/dependabot.yml"
+      - ".github/scripts/**"
+      - ".github/workflows/daily-upstream-check.yml"
+      - ".github/workflows/weekly-code-audit.yml"
+      - ".github/workflows/sync-dev-to-main.yml"
+  pull_request:
+    branches:
+      - "**"
+    paths-ignore:
+      - "**.md"
+      - ".github/copilot-instructions.md"
+      - ".github/dependabot.yml"
+      - ".github/scripts/**"
+      - ".github/workflows/daily-upstream-check.yml"
+      - ".github/workflows/weekly-code-audit.yml"
+      - ".github/workflows/sync-dev-to-main.yml"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional SemVer release tag override (e.g. v1.0.001)"
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to build"
+        required: false
+        default: ""
+        type: string
+      release_tag:
+        description: "Optional SemVer release tag override (e.g. v1.0.001)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: pococ40-kernel-ci-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel-build:
+    name: Configure and build POCO C40 kernel
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out kernel
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cpio curl flex git jq libelf-dev libssl-dev \
+            python-is-python3 python3 shellcheck tar unzip xz-utils zip zlib1g-dev
+
+      - name: Cache pinned AOSP clang-r416183b toolchain
+        id: toolchain-cache
+        uses: actions/cache@v4
+        with:
+          path: toolchain/clang-r416183b
+          key: clang-r416183b-54220fd601050b350b2af7adc913089ebf0e7aed
+
+      - name: Fetch pinned AOSP clang-r416183b toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          CLANG_DIR="toolchain/clang-r416183b"
+          CLANG_COMMIT="54220fd601050b350b2af7adc913089ebf0e7aed"
+          CLANG_GIT_REPO="https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git"
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-release/clang-r416183b.tar.gz"
+          mkdir -p toolchain
+          rm -rf "${CLANG_DIR}"
+          if ! (git init -q "${CLANG_DIR}" && \
+                git -C "${CLANG_DIR}" remote add origin "${CLANG_GIT_REPO}" && \
+                git -C "${CLANG_DIR}" fetch --depth=1 origin "${CLANG_COMMIT}" && \
+                git -C "${CLANG_DIR}" checkout --detach "${CLANG_COMMIT}"); then
+            echo "GitHub mirror failed, falling back to android.googlesource.com..."
+            rm -rf "${CLANG_DIR}"
+            mkdir -p "${CLANG_DIR}"
+            curl -fL --retry 3 --retry-delay 5 "${CLANG_URL}" -o /tmp/clang-r416183b.tar.gz
+            tar -xzf /tmp/clang-r416183b.tar.gz -C "${CLANG_DIR}"
+            rm -f /tmp/clang-r416183b.tar.gz
+          fi
+
+      - name: Fetch pinned KernelSU-Next & apply SUSFS v2.4.0 compat patch
+        run: |
+          set -euo pipefail
+          KSU_COMMIT="e3292239f3b8384cc52bdc6f23995d643271a7ce"
+          rm -rf KernelSU-Next drivers/kernelsu
+          git init -q KernelSU-Next
+          git -C KernelSU-Next remote add origin https://github.com/KernelSU-Next/KernelSU-Next.git
+          if ! git -C KernelSU-Next fetch --depth=1 origin "${KSU_COMMIT}"; then
+            git -C KernelSU-Next fetch --filter=blob:none origin legacy
+          fi
+          git -C KernelSU-Next checkout --detach "${KSU_COMMIT}"
+          git -C KernelSU-Next apply --check \
+            "${GITHUB_WORKSPACE}/patches/kernelsu-next-susfs-v2.4.0-compat.patch"
+          git -C KernelSU-Next apply \
+            "${GITHUB_WORKSPACE}/patches/kernelsu-next-susfs-v2.4.0-compat.patch"
+          ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
+          bash ci/check-kernel-source.sh
+
+      - name: Validate build scripts
+        run: |
+          sh -n anykernel/anykernel.sh
+          bash -n build_kernel.sh ci/check-kernel-config.sh \
+            ci/check-kernel-source.sh ci/check-kernel-image.sh \
+            ci/build-anykernel.sh
+          shellcheck build_kernel.sh ci/check-kernel-config.sh \
+            ci/check-kernel-source.sh ci/check-kernel-image.sh \
+            ci/build-anykernel.sh
+
+      - name: Determine release version
+        id: version
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          PREV_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]{3}$' | head -n 1 || true)"
+          if [ -n "${INPUT_RELEASE_TAG:-}" ]; then
+            RELEASE_TAG="$INPUT_RELEASE_TAG"
+          else
+            if [ -z "$PREV_TAG" ]; then
+              RELEASE_TAG="v1.0.000"
+            else
+              VER="${PREV_TAG#v}"
+              MAJOR="${VER%%.*}"
+              REST="${VER#*.}"
+              MINOR="${REST%%.*}"
+              PATCH="${REST#*.}"
+              RELEASE_TAG="v${MAJOR}.${MINOR}.$(printf '%03d' "$((10#$PATCH + 1))")"
+            fi
+          fi
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Previous SemVer tag: ${PREV_TAG:-none}"
+          echo "Using release tag: ${RELEASE_TAG}"
+
+      - name: Configure and compile kernel
+        env:
+          JOBS: 4
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+        run: bash ./build_kernel.sh
+
+      - name: Verify build artifacts
+        run: |
+          set -euo pipefail
+          bash ci/check-kernel-image.sh out/Image.gz
+          test -s out/drivers/kernelsu/built-in.a -o -s out/drivers/kernelsu/built-in.o
+          test -s out/fs/susfs.o
+          test -s out/fs/overlayfs/built-in.a -o -s out/fs/overlayfs/built-in.o
+          test -s out/.config
+          test -s out/vmlinux
+          test -s out/System.map
+          file out/Image.gz
+
+      - name: Package AnyKernel3 flashable zip & checksums
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+        run: |
+          set -euo pipefail
+          bash ci/build-anykernel.sh out/Image.gz out/.config out
+          ZIP_NAME="$(basename "$(find out -maxdepth 1 -name 'POCO-C40-*.zip' | head -n 1)")"
+          (cd out && sha256sum "${ZIP_NAME}" Image.gz > SHA256SUMS.txt)
+          cat out/SHA256SUMS.txt
+
+      - name: Upload kernel build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pococ40-kernel-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            out/POCO-C40-*.zip
+            out/Image.gz
+            out/SHA256SUMS.txt
+            out/.config
+            out/System.map
+
+      - name: Prepare autonomous release assets (main only)
+        id: release_prep
+        if: (inputs.ref == 'refs/heads/main' || (inputs.ref == '' && github.ref == 'refs/heads/main')) && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          ZIP_PATH="$(find out -maxdepth 1 -name 'POCO-C40-*.zip' | head -n 1)"
+          test -s "$ZIP_PATH"
+          ZIP_NAME="$(basename "$ZIP_PATH")"
+
+          # Fetch latest official KernelSU-Next Manager APKs (standard + spoofed)
+          REL_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/KernelSU-Next/KernelSU-Next/releases/latest)"
+          KSUN_TAG="$(echo "$REL_JSON" | jq -r '.tag_name')"
+          APK_STD_NAME="$(echo "$REL_JSON" | jq -r '[.assets[] | select(.name | endswith("-release.apk") and (contains("spoofed") | not))][0].name')"
+          APK_STD_URL="$(echo "$REL_JSON" | jq -r '[.assets[] | select(.name | endswith("-release.apk") and (contains("spoofed") | not))][0].browser_download_url')"
+          APK_SPOOF_NAME="$(echo "$REL_JSON" | jq -r '[.assets[] | select(.name | endswith("-release.apk") and contains("spoofed"))][0].name // empty')"
+          APK_SPOOF_URL="$(echo "$REL_JSON" | jq -r '[.assets[] | select(.name | endswith("-release.apk") and contains("spoofed"))][0].browser_download_url // empty')"
+
+          test -n "$APK_STD_NAME" && test "$APK_STD_NAME" != "null"
+          test -n "$APK_STD_URL" && test "$APK_STD_URL" != "null"
+
+          APK_STD_PATH="out/${APK_STD_NAME}"
+          curl -fsSL -L -o "$APK_STD_PATH" "$APK_STD_URL"
+          unzip -tq "$APK_STD_PATH"
+
+          APK_SPOOF_PATH=""
+          if [ -n "${APK_SPOOF_NAME:-}" ] && [ -n "${APK_SPOOF_URL:-}" ]; then
+            APK_SPOOF_PATH="out/${APK_SPOOF_NAME}"
+            curl -fsSL -L -o "$APK_SPOOF_PATH" "$APK_SPOOF_URL"
+            unzip -tq "$APK_SPOOF_PATH"
+          fi
+
+          {
+            echo "zip_path=${ZIP_PATH}"
+            echo "zip_name=${ZIP_NAME}"
+            echo "apk_std_path=${APK_STD_PATH}"
+            echo "apk_std_name=${APK_STD_NAME}"
+            echo "apk_spoof_path=${APK_SPOOF_PATH}"
+            echo "apk_spoof_name=${APK_SPOOF_NAME}"
+            echo "ksun_tag=${KSUN_TAG}"
+            echo "release_tag=${RELEASE_TAG}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Prepared release ${RELEASE_TAG}: ${ZIP_NAME} + ${APK_STD_NAME} ${APK_SPOOF_NAME:++ ${APK_SPOOF_NAME}} (KernelSU-Next ${KSUN_TAG})"
+
+      - name: Generate SLSA build provenance attestation
+        id: attest
+        if: (inputs.ref == 'refs/heads/main' || (inputs.ref == '' && github.ref == 'refs/heads/main')) && github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.release_prep.outputs.zip_path }}
+
+      - name: Publish GitHub Release
+        if: (inputs.ref == 'refs/heads/main' || (inputs.ref == '' && github.ref == 'refs/heads/main')) && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
+          ZIP_PATH: ${{ steps.release_prep.outputs.zip_path }}
+          ZIP_NAME: ${{ steps.release_prep.outputs.zip_name }}
+          APK_STD_PATH: ${{ steps.release_prep.outputs.apk_std_path }}
+          APK_STD_NAME: ${{ steps.release_prep.outputs.apk_std_name }}
+          APK_SPOOF_PATH: ${{ steps.release_prep.outputs.apk_spoof_path }}
+          APK_SPOOF_NAME: ${{ steps.release_prep.outputs.apk_spoof_name }}
+          KSUN_TAG: ${{ steps.release_prep.outputs.ksun_tag }}
+          RELEASE_TAG: ${{ steps.release_prep.outputs.release_tag }}
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          ATTEST_ARGS=""
+          if [ -n "${BUNDLE_PATH:-}" ] && [ -s "$BUNDLE_PATH" ]; then
+            cp "$BUNDLE_PATH" out/release-attestation.json
+            ATTEST_ARGS="out/release-attestation.json"
+          fi
+
+          RELEASE_FILES=("$ZIP_PATH" "out/Image.gz" "$APK_STD_PATH")
+          SPOOF_ASSET_LINE=""
+          SPOOF_SHA_LINE=""
+          if [ -n "${APK_SPOOF_PATH:-}" ] && [ -s "$APK_SPOOF_PATH" ]; then
+            RELEASE_FILES+=("$APK_SPOOF_PATH")
+            SPOOF_SHA="$(sha256sum "$APK_SPOOF_PATH" | awk '{print $1}')"
+            SPOOF_ASSET_LINE="- **\`${APK_SPOOF_NAME}\`** — Official, unmodified **KernelSU-Next Manager (Spoofed package)** from [\`KernelSU-Next\` \`${KSUN_TAG}\`](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/${KSUN_TAG})."
+            SPOOF_SHA_LINE="${SPOOF_SHA}  ${APK_SPOOF_NAME}"
+          fi
+
+          ZIP_SHA="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
+          IMG_SHA="$(sha256sum out/Image.gz | awk '{print $1}')"
+          APK_STD_SHA="$(sha256sum "$APK_STD_PATH" | awk '{print $1}')"
+          SHORT_SHA="$(git rev-parse --short=8 HEAD)"
+
+          {
+            echo "${ZIP_SHA}  ${ZIP_NAME}"
+            echo "${IMG_SHA}  Image.gz"
+            echo "${APK_STD_SHA}  ${APK_STD_NAME}"
+            [ -n "$SPOOF_SHA_LINE" ] && echo "$SPOOF_SHA_LINE"
+          } > out/SHA256SUMS.txt
+          RELEASE_FILES+=("out/SHA256SUMS.txt")
+          [ -n "$ATTEST_ARGS" ] && RELEASE_FILES+=("$ATTEST_ARGS")
+
+          if [ -n "${PREV_TAG:-}" ]; then
+            WHATS_NEW="$(git log --no-merges --pretty=format:'- %s (`%h`)' "${PREV_TAG}..HEAD" | head -n 30)"
+            [ -n "$WHATS_NEW" ] || WHATS_NEW="- Maintenance rebuild of \`${SHORT_SHA}\`."
+          else
+            WHATS_NEW="$(printf '%s\n' \
+              '- Migrated repository to a full Linux **5.4.242** kernel source tree (`MiCode/Xiaomi_Kernel_OpenSource` `frost-r-oss` @ `47cd8bd8`) with all POCO C40, KernelSU-Next Manual Hook, SUSFS v2.4.0, and JLQ driver stability fixes integrated directly into source.' \
+              '- Added A20s-grade engineering workflow: `dev` → `main` branch model, SemVer (`v1.0.000`), modular `ci/` scripts with `shellcheck`, automated AnyKernel3 packaging, official KernelSU-Next Manager APKs, SLSA build provenance attestation, daily upstream monitoring, Dependabot, and weekly AI code audit.' \
+              '- Previous `r1`–`r11` build-kit releases are preserved and marked as Pre-release (git tag `archive/build-kit-r11`).')"
+          fi
+
+          cat << EOF > out/RELEASE_NOTES.md
+          ## Overview & Compatibility
+          Production (non-debug) Linux **5.4.242** kernel for **POCO C40** (\`frost\` / \`frost_id\` / \`frost_global\` / \`220333QPG\` / \`220333QPI\` / \`220333QL\` / regional variants, **JLQ JR510** ARM64), based on \`MiCode/Xiaomi_Kernel_OpenSource\` \`frost-r-oss\`. Compatible with **Android 11 (MIUI)** and Custom ROMs/GSIs.
+
+          ---
+
+          ## What's New
+          ${WHATS_NEW}
+
+          ---
+
+          ## Included Assets
+          - **\`${ZIP_NAME}\`** — **AnyKernel3** flashable kernel zip (Header v3 / A/B safe, preserves existing ramdisk, skips \`mount_apex\` to avoid TWRP \`losetup\` hang on \`frost\`).
+          - **\`Image.gz\`** — Raw compressed kernel image for manual \`magiskboot\` repack.
+          - **\`${APK_STD_NAME}\`** — Official, unmodified **KernelSU-Next Manager** from [\`KernelSU-Next\` \`${KSUN_TAG}\`](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/${KSUN_TAG}) (kernel pinned to \`e3292239\`, \`33313\`, **UAPI v5**).
+          ${SPOOF_ASSET_LINE}
+          - **\`SHA256SUMS.txt\`** — SHA-256 checksums for all binary assets.
+          - **\`release-attestation.json\`** — SLSA build provenance attestation bundle for the kernel zip.
+          - **\`Source code (zip)\` / \`Source code (tar.gz)\`** — Automatically generated by GitHub.
+
+          ## Key Features & Defaults
+          - **Root & Stealth:** **KernelSU-Next** (\`CONFIG_KSU_MANUAL_HOOK=y\`, \`33313\`, UAPI v5) + **SUSFS v2.4.0** (non-debug build, \`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y\`, logging disabled, \`spoof_uname\` on \`/proc/version\` & sysctl, unified SELinux AVC spoofing).
+          - **Vendor Module Compat:** \`CONFIG_SHADOW_CALL_STACK=y\` + \`vermagic\`/CRC patch so stock \`5.4.219\` \`vendor_boot\` \`.ko\` modules load cleanly, plus \`icnss2\` auto-retry probe for \`qca_cld3_wlan.ko\`.
+          - **Metamodule Support:** \`CONFIG_OVERLAY_FS=y\`, \`CONFIG_TMPFS_XATTR=y\`, \`CONFIG_TMPFS_POSIX_ACL=y\`.
+          - **Networking & ZRAM:** Default **TCP BBR** + **FQ** qdisc pacing (\`CONFIG_NET_SCH_DEFAULT=y\`, \`CONFIG_DEFAULT_FQ=y\`), \`CONFIG_CRYPTO_LZ4HC=y\`.
+          - **Build Identity:** \`builder@c40-${RELEASE_TAG#v}-g${SHORT_SHA}\` (neutral, zero root/KSU keywords, preserves \`UTS_RELEASE\`/\`vermagic\`).
+
+          ---
+
+          ## Quick Installation Guide (TWRP — Recommended)
+          1. Backup your active \`boot\` partition in TWRP first.
+          2. Boot into **TWRP** → **Install** → select **\`${ZIP_NAME}\`** → swipe to flash.
+          3. Tap **Reboot System**.
+          4. Install **\`${APK_STD_NAME}\`** (or the spoofed APK if you want package-name hiding).
+          5. *(Optional)* To use \`adb shell su\`, enable **Shell (UID 2000)** in KernelSU-Next Manager → **Superuser** (disabled by default in non-debug builds).
+
+          ## Verification
+          \`\`\`text
+          $(cat out/SHA256SUMS.txt)
+          \`\`\`
+          Verify provenance with GitHub CLI:
+          \`\`\`bash
+          gh attestation verify ${ZIP_NAME} --repo ${GITHUB_REPOSITORY}
+          \`\`\`
+          EOF
+
+          gh release create "$RELEASE_TAG" \
+            --target main \
+            --title "${RELEASE_TAG} — POCO C40 (frost) | Linux 5.4.242 + KernelSU-Next + SUSFS v2.4.0" \
+            --notes-file out/RELEASE_NOTES.md \
+            "${RELEASE_FILES[@]}"

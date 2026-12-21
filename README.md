@@ -1,133 +1,165 @@
 # POCO C40 (`frost`) — KernelSU-Next (Linux 5.4.242)
 
-Source build-kit, patch, dan prebuilt kernel image **KernelSU-Next** untuk **POCO C40 (`frost` / JLQ JR510, Android 11 / MIUI)**.
+[![Kernel Version](https://img.shields.io/badge/Kernel-5.4.242-blue.svg)](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/frost-r-oss)
+[![KernelSU-Next](https://img.shields.io/badge/KernelSU--Next-v3.4.0--legacy%20(33313)-success.svg)](https://github.com/KernelSU-Next/KernelSU-Next)
+[![SUSFS](https://img.shields.io/badge/SUSFS-v2.4.0-purple.svg)](https://gitlab.com/simonpunk/susfs4ksu)
+[![SELinux](https://img.shields.io/badge/SELinux-Enforcing-brightgreen.svg)]()
+[![Device](https://img.shields.io/badge/Device-POCO%20C40%20(frost)-orange.svg)]()
 
-Repositori ini dibuat agar siapa pun dapat:
-1. **Mengunduh binary `Image.gz` siap pakai** di halaman [Releases](../../releases), atau
-2. **Mengompilasi ulang sendiri secara bersih dan deterministik** menggunakan `build.sh` maupun GitHub Actions.
+Full Linux **5.4.242** kernel source tree untuk **POCO C40 (`frost` / JLQ JR510, ARM64)** dengan built-in **KernelSU-Next (Manual Hook, UAPI v5)**, **SUSFS v2.4.0**, kompatibilitas modul vendor stock `5.4.219`, serta CI/CD rilis otomatis bergaya [ReSukiSU-BakaSU-Samsung-A20s](https://github.com/satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s).
+
+> [!NOTE]
+> Rilis lama format build-kit (`r1`–`r11`) tetap disimpan sebagai **Pre-release** dan diarsipkan di git tag `archive/build-kit-r11`. Mulai `v1.0.000`, repo ini menggunakan **full kernel source tree**, SemVer 3-digit (`v1.0.xxx`), serta alur branch `dev` → `main`.
 
 ---
 
-## Spesifikasi & Fitur Kernel
+## 📱 Supported Devices
+
+| Device | Codename / Model | SoC | Target OS |
+| --- | --- | --- | --- |
+| **POCO C40** (Global / ID / Regional) | `frost`, `frost_id`, `frost_global`, `frost_eea`, `frost_in`, `frost_ru`, `frost_tr`, `frost_tw` | JLQ JR510 (`aarch64`) | Android 11 (MIUI) & Custom ROMs/GSIs |
+| **POCO C40** (Model Numbers) | `220333QPG`, `220333QPI`, `220333QL` | JLQ JR510 (`aarch64`) | Android 11 (MIUI) & Custom ROMs/GSIs |
+
+---
+
+## ✨ Key Features
 
 | Komponen | Detail |
-|---|---|
-| **Device** | POCO C40 (`frost`) — JLQ JR510 (`aarch64`) |
-| **Base Kernel** | `MiCode/Xiaomi_Kernel_OpenSource` branch `frost-r-oss` (`Linux 5.4.242`) |
+| --- | --- |
+| **Base Kernel** | `MiCode/Xiaomi_Kernel_OpenSource` branch `frost-r-oss` @ `47cd8bd8` (`Linux 5.4.242`) |
 | **Toolchain** | AOSP `clang-r416183b` (Clang 12.0.5 + LLD 12.0.5, `LLVM=1 LLVM_IAS=1`) |
-| **Root Solution** | `KernelSU-Next` commit `e3292239` (`33313`, **UAPI v5**) + **SUSFS v2.4.0** |
-| **Manager APK** | Kompatibel dengan **KernelSU-Next Manager v3.4.2 (`33355-5`)** |
-| **Hook Mode** | `CONFIG_KSU_MANUAL_HOOK=y` (Manual Hook) |
-| **Root Hiding** | `CONFIG_KSU_SUSFS=y` (`SUS_PATH`, `SUS_MOUNT`, `SUS_KSTAT`, `SPOOF_UNAME`, `SPOOF_CMDLINE_OR_BOOTCONFIG`, `HIDE_KSU_SUSFS_SYMBOLS`, `OPEN_REDIRECT`, `SUS_MAP`, `PRIORITY_UID_FILTER`, `ENABLE_LOG=n`) |
-| **Metamodule Support** | `CONFIG_OVERLAY_FS=y`, `CONFIG_TMPFS_XATTR=y`, `CONFIG_TMPFS_POSIX_ACL=y` |
-| **Network & ZRAM** | `TCP BBR` + `fq` default qdisc (`CONFIG_TCP_CONG_BBR=y`, `CONFIG_DEFAULT_FQ=y`, `CONFIG_NET_SCH_FQ_CODEL=y`), `CONFIG_CRYPTO_LZ4HC=y` |
-| **Debug Log** | `CONFIG_KSU_DEBUG=n` & `CONFIG_KSU_SUSFS_ENABLE_LOG=n` (bebas spam log di `dmesg`) |
-
-### Apa saja yang sudah di-patch?
-
-1. **KernelSU-Next Manual Hooks**
-   - `KSU_SYSCALL_TABLE_HOOK` gagal di kernel JR510 (`sth: 0/4 syscalls hooked`), sehingga digunakan **Manual Hook** (`CONFIG_KSU_MANUAL_HOOK=y`) pada:
-     - `kernel/reboot.c` (`ksu_handle_sys_reboot`)
-     - `kernel/seccomp.c` (mengizinkan `__NR_reboot` dengan magic `0xDEADBEEF` melewati `__secure_computing`)
-     - `fs/exec.c` (`ksu_handle_execveat`)
-     - `fs/open.c` (`ksu_handle_faccessat`)
-     - `fs/stat.c` (`ksu_handle_stat`)
-     - `drivers/input/input.c` (`ksu_handle_input_handle_event`)
-2. **Kompatibilitas Modul Vendor Stock (`5.4.219` → `5.4.242`)**
-   - Mengaktifkan `CONFIG_SHADOW_CALL_STACK=y` dan `CONFIG_SHADOW_CALL_STACK_VMAP=y` serta patch `vermagic`/CRC di `kernel/module.c` agar seluruh modul prebuilt `.ko` di `vendor_boot` (`mali_kbase`, `wlan`, `camera`, `jlq_ion_heaps_dlkm`, dll.) tetap termuat sempurna.
-3. **Tanpa Spam `dmesg`**
-   - `CONFIG_KSU_DEBUG=n` membuat `dmesg` tetap bersih.
-   - **Catatan `adb shell su`:** Karena mode non-debug tidak otomatis memberi akses root ke `Shell (uid=2000)`, aktifkan toggle **Shell** di tab **Superuser** pada **KernelSU-Next Manager** jika ingin menggunakan `adb shell su`.
-4. **Auto-Retry Wi-Fi Probe (`icnss2`)**
-   - Menambahkan mekanisme delayed retry probe di `drivers/soc/qcom/icnss2/` agar modul `qca_cld3_wlan.ko` bawaan ROM stock otomatis di-probe ulang saat boot jika gagal inisialisasi awal akibat race condition.
-5. **SUSFS v2.4.0, Performa VFS & Dukungan Metamodule**
-   - Mengintegrasikan `susfs4ksu` **v2.4.0** ke kernel Linux `5.4.242` (`include/linux/susfs*.h`, `fs/susfs.c`, VFS/proc/namespace/selinux hooks) dan `KernelSU-Next` tanpa mengubah layout struct KABI agar modul `.ko` stock `5.4.219` tetap kompatibel.
-   - **Perbaikan & Optimasi `r11`:**
-     - Memperbaiki race `dentry->d_inode` pada `LOOKUP_RCU` (`fs/namei.c`), kebocoran hash `open_redirect` + konsistensi `uid_scheme`, bug `ioprio` UID sendiri, `fs/proc/fd.c` `mnt_id` bypass, double-RCU wait, dan guard `sid == 0` di helper domain SELinux.
-     - Memangkas overhead global `getdents*` (`fs/readdir.c`) dengan mengecek `susfs_is_current_proc_umounted_app()` sekali per syscall sebelum `ilookup()`/`kern_path("/data")`.
-     - Single-pass parsing `/data/system/packages.list` di `susfs_parse_priority_app_names()`.
-     - Peningkatan stealth: `spoof_uname` untuk `/proc/version` & `/proc/sys/kernel/{osrelease,version}`, AVC log spoofing terpadu (`ssid` + `tsid`) tanpa spam `dmesg`, filter `/proc/kallsyms` yang diperluas, dan `override_creds()` untuk resolver internal.
-     - Mengaktifkan `CONFIG_NET_SCH_DEFAULT=y` + `CONFIG_DEFAULT_FQ=y` agar TCP BBR menggunakan `fq` pacing secara default.
-   - Mengaktifkan `CONFIG_OVERLAY_FS=y`, `CONFIG_TMPFS_XATTR=y`, dan `CONFIG_TMPFS_POSIX_ACL=y` untuk dukungan metamodule (`meta-overlayfs` / `magic_mount`).
+| **Root Solution** | `KernelSU-Next` commit `e3292239` (`33313`, **UAPI v5**, `CONFIG_KSU_MANUAL_HOOK=y`) |
+| **Root Hiding** | **SUSFS v2.4.0** (`SUS_PATH`, `SUS_MOUNT`, `SUS_KSTAT`, `SPOOF_UNAME`, `SPOOF_CMDLINE_OR_BOOTCONFIG`, `HIDE_KSU_SUSFS_SYMBOLS`, `OPEN_REDIRECT`, `SUS_MAP`, `PRIORITY_UID_FILTER`) |
+| **Vendor Compat** | `CONFIG_SHADOW_CALL_STACK=y` + `vermagic`/CRC compat agar modul prebuilt `5.4.219` (`mali_kbase`, `wlan`, `camera`, dll.) tetap termuat |
+| **Wi-Fi Fix** | Delayed auto-retry probe pada `drivers/soc/qcom/icnss2/` untuk `qca_cld3_wlan.ko` |
+| **Metamodule** | `CONFIG_OVERLAY_FS=y`, `CONFIG_TMPFS_XATTR=y`, `CONFIG_TMPFS_POSIX_ACL=y` |
+| **Network & ZRAM** | Default **TCP BBR** + **FQ** qdisc pacing (`CONFIG_NET_SCH_DEFAULT=y`, `CONFIG_DEFAULT_FQ=y`), `CONFIG_CRYPTO_LZ4HC=y` |
+| **Stability** | 25+ fix stabilitas/concurrency/leak pada `drivers/soc/jlq/`, fix race `LOOKUP_RCU` & optimasi hot-path `readdir`/`packages.list` |
+| **Production Logging** | `CONFIG_KSU_DEBUG=n` & `CONFIG_KSU_SUSFS_ENABLE_LOG=n` di branch `main` (bebas spam `dmesg`) |
 
 ---
 
-## Cara Flash via TWRP (AnyKernel3 Zip — Direkomendasikan)
+## 📦 Downloads & Releases
 
-1. Unduh `AnyKernel3-pococ40-kernelsu.zip` (dan cek `SHA256SUMS.txt`) dari halaman [Releases](../../releases).
-2. Reboot ke **TWRP**, pilih **Install** → pilih `AnyKernel3-pococ40-kernelsu.zip` → swipe untuk flash.
-   - Script `anykernel.sh` akan otomatis mengganti `Image.gz` pada slot `boot` aktif tanpa menyentuh ramdisk.
-3. Reboot ke sistem, lalu install **KernelSU-Next Manager v3.4.2 (`33355-5`)**.
+Setiap rilis di halaman [Releases](../../releases) dibuat otomatis oleh GitHub Actions dari branch `main` dan berisi:
+- **`POCO-C40-KernelSU-Next-<ver>-<sha>-flash.zip`** — AnyKernel3 flashable zip *(direkomendasikan)*
+- **`Image.gz`** — Raw compressed kernel image untuk repack manual via `magiskboot`
+- **`KernelSU_Next_*_release.apk`** — Official Manager APK (standard)
+- **`KernelSU_Next_*-spoofed_*-release.apk`** — Official Manager APK (spoofed package name)
+- **`SHA256SUMS.txt`** — Checksum SHA-256 semua asset
+- **`release-attestation.json`** — SLSA build provenance attestation (`gh attestation verify`)
 
 ---
 
-## Cara Menggunakan Prebuilt `Image.gz` (Manual via TWRP + `magiskboot`)
+## 🚀 Installation Guide
 
 > [!WARNING]
 > **Selalu backup partisi `boot` Anda terlebih dahulu!**
-> Boot image POCO C40 menggunakan Android Boot Header v3 dengan ramdisk `lz4_legacy` (atau TWRP ramdisk jika sudah terpasang). **Jangan** gunakan `fastboot boot` karena tidak didukung bootloader JR510.
+> Boot image POCO C40 menggunakan Android Boot Header v3. **Jangan** gunakan `fastboot boot` karena tidak didukung bootloader JR510.
 
-1. Unduh `Image.gz` (dan cek `SHA256SUMS.txt`) dari halaman [Releases](../../releases).
-2. Masuk ke **TWRP** dan hubungkan HP ke PC via ADB, lalu backup `boot_a` (atau slot aktif Anda):
-   ```bash
-   adb shell "dd if=/dev/block/by-name/boot_a of=/tmp/boot_orig.img bs=4096"
-   adb pull /tmp/boot_orig.img ./boot_backup.img
-   ```
-3. Push `Image.gz` ke `/tmp/` di TWRP, repack memakai `magiskboot`, lalu flash kembali ke `boot_a`:
-   ```bash
-   adb push Image.gz /tmp/Image.gz
-   adb shell "
-     mkdir -p /tmp/repack && cd /tmp/repack &&
-     magiskboot unpack /tmp/boot_orig.img &&
-     cp /tmp/Image.gz kernel &&
-     magiskboot repack /tmp/boot_orig.img new_boot.img &&
-     dd if=new_boot.img of=/dev/block/by-name/boot_a bs=4096 &&
-     sync
-   "
-   adb reboot
-   ```
-4. Setelah masuk Android, install **KernelSU-Next Manager v3.4.2 (`33355-5`)**.
+### Cara 1: TWRP + AnyKernel3 (Direkomendasikan)
+1. Unduh **`POCO-C40-KernelSU-Next-<ver>-<sha>-flash.zip`** dari halaman [Releases](../../releases).
+2. Reboot ke **TWRP** → **Backup** partisi `Boot`.
+3. Pilih **Install** → pilih zip → swipe untuk flash.
+   - Installer otomatis mengganti `Image.gz` pada slot aktif tanpa menyentuh ramdisk & sudah melewati `mount_apex` agar tidak hang di TWRP `frost`.
+4. **Reboot System**.
+5. Install **KernelSU-Next Manager APK** (standard atau spoofed) dari release yang sama.
 
----
-
-## Cara Compile Sendiri (Local Build)
-
-Pastikan dependensi build kernel Linux standar tersedia (`git`, `curl`, `bc`, `bison`, `flex`, `make`, `python3`, `libssl-dev`, `libelf-dev`, `cpio`).
-
+### Cara 2: Manual via `magiskboot`
 ```bash
-git clone https://github.com/satrianaliqa/KernelSU-Next-C40.git
-cd KernelSU-Next-C40
-chmod +x build.sh
-./build.sh
+# Backup boot aktif (sesuaikan boot_a / boot_b)
+adb shell "dd if=/dev/block/by-name/boot_a of=/tmp/boot_orig.img bs=4096"
+adb pull /tmp/boot_orig.img ./boot_backup.img
+
+# Repack Image.gz & flash
+adb push Image.gz /tmp/Image.gz
+adb shell "
+  mkdir -p /tmp/repack && cd /tmp/repack &&
+  magiskboot unpack /tmp/boot_orig.img &&
+  cp /tmp/Image.gz kernel &&
+  magiskboot repack /tmp/boot_orig.img new_boot.img &&
+  dd if=new_boot.img of=/dev/block/by-name/boot_a bs=4096 &&
+  sync
+"
+adb reboot
 ```
-
-Script `build.sh` akan otomatis:
-1. Mengunduh toolchain AOSP `clang-r416183b` ke `./toolchain/` (jika belum ada).
-2. Meng-clone `MiCode/Xiaomi_Kernel_OpenSource` (`frost-r-oss`, `--depth=1`) ke `./work/kernel/`.
-3. Meng-clone `KernelSU-Next` di commit `e3292239` (UAPI v5).
-4. Menerapkan `patches/0001-pococ40-kernelsu-next.patch`, `patches/0002-kernelsu-next-susfs.patch`, dan `configs/ksu-next.fragment`.
-5. Menghasilkan `./Image.gz` dan `./SHA256SUMS.txt`.
-
-### Build via GitHub Actions (Opsional)
-
-Repo ini juga menyertakan workflow [`.github/workflows/build.yml`](.github/workflows/build.yml). Anda dapat mem-fork repo ini lalu menjalankan workflow **Build POCO C40 KernelSU-Next** secara manual melalui tab **Actions → Run workflow** untuk mendapatkan artifact `Image.gz`.
 
 ---
 
-## Struktur Repositori
+## 🛠️ Building from Source
 
-```text
-.
-├── .github/workflows/build.yml         # GitHub Actions build workflow (opsional)
-├── anykernel/anykernel.sh              # Konfigurasi AnyKernel3 untuk POCO C40 (frost)
-├── configs/ksu-next.fragment           # Konfigurasi KernelSU-Next, SUSFS, BBR & ZRAM
-├── patches/
-│   ├── 0001-pococ40-kernelsu-next.patch # Patch kernel Manual Hook, SUSFS v2.4.0 & vendor compat
-│   └── 0002-kernelsu-next-susfs.patch   # Patch integrasi SUSFS v2.4.0 untuk KernelSU-Next
-├── build.sh                            # Script build lokal otomatis
-└── README.md
+### Requirements
+- Linux (Ubuntu 22.04 / Debian 12 / WSL2)
+- Paket: `bc bison build-essential cpio curl flex git jq libelf-dev libssl-dev python-is-python3 python3 shellcheck tar unzip xz-utils zip zlib1g-dev`
+- Toolchain: AOSP `clang-r416183b` di `toolchain/clang-r416183b`
+
+### Build Steps
+```bash
+# 1. Clone repo (pilih dev atau main)
+git clone https://github.com/satrianaliqa/KernelSU-Next-Poco-C40.git -b main
+cd KernelSU-Next-Poco-C40
+
+# 2. Clone pinned AOSP clang-r416183b
+mkdir -p toolchain
+git init toolchain/clang-r416183b
+git -C toolchain/clang-r416183b remote add origin \
+  https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git
+git -C toolchain/clang-r416183b fetch --depth=1 origin 54220fd601050b350b2af7adc913089ebf0e7aed
+git -C toolchain/clang-r416183b checkout --detach 54220fd601050b350b2af7adc913089ebf0e7aed
+
+# 3. Siapkan pinned KernelSU-Next & SUSFS v2.4.0 compat patch
+git init KernelSU-Next
+git -C KernelSU-Next remote add origin https://github.com/KernelSU-Next/KernelSU-Next.git
+git -C KernelSU-Next fetch --depth=1 origin e3292239f3b8384cc52bdc6f23995d643271a7ce
+git -C KernelSU-Next checkout --detach e3292239f3b8384cc52bdc6f23995d643271a7ce
+git -C KernelSU-Next apply patches/kernelsu-next-susfs-v2.4.0-compat.patch
+ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
+
+# 4. Compile & verifikasi
+JOBS=$(nproc) ./build_kernel.sh
+
+# 5. (Opsional) Build flashable AnyKernel3 zip
+bash ci/build-anykernel.sh out/Image.gz out/.config out
 ```
 
-## Lisensi
+> [!TIP]
+> Secara default `build_kernel.sh` menyematkan identitas netral `builder@c40-<ver>-g<sha>` di `/proc/version` (tanpa keyword root/KSU). Jika ingin banner stock persis `mi-server`, jalankan:
+> `KBUILD_BUILD_HOST=mi-server ./build_kernel.sh`
 
-Mengikuti lisensi kernel Linux ([GPL-2.0](LICENSE)).
+---
+
+## 🔀 Branch Workflow & CI/CD
+
+| Branch | Fungsi | Flags (`configs/ksu-next.fragment`) |
+| --- | --- | --- |
+| **`dev`** | Development, bug fix driver/C/H, hardware test | `CONFIG_KSU_DEBUG=y`, `CONFIG_KSU_SUSFS_ENABLE_LOG=y` |
+| **`main`** | Production & autonomous GitHub Releases | Non-debug, logging mati, `HIDE_KSU_SUSFS_SYMBOLS=y` |
+
+- **`kernel-build.yml`**: Lint (`sh -n`, `bash -n`, `shellcheck`), pin check, config check, build, image check, AnyKernel3 zip, artifact upload, dan autonomous release di `main` (beserta APK Manager & SLSA attestation).
+- **`sync-dev-to-main.yml`**: Workflow manual untuk merge `dev` → `main` (termasuk opsi `dry_run`) sambil mengunci flag non-debug `main`.
+- **`daily-upstream-check.yml`**: Cek otomatis setiap hari (09:00 WIB) untuk update `KernelSU-Next`, `susfs4ksu`, dan `frost-r-oss`.
+- **`weekly-code-audit.yml`**: Audit AI read-only 4-stage setiap Senin (09:00 WIB) ke branch `dev`.
+- **`dependabot.yml`**: Update harian otomatis untuk `github-actions`.
+
+---
+
+## ❓ Troubleshooting & FAQ
+
+- **Q: `adb shell su` tidak langsung jalan?**  
+  **A:** Pada build production (`main`), `CONFIG_KSU_DEBUG=n` sehingga Shell tidak otomatis diberi akses root. Buka **KernelSU-Next Manager → Superuser** dan aktifkan toggle **Shell (UID 2000)**.
+- **Q: TWRP hang saat flash AnyKernel3?**  
+  **A:** Pastikan memakai zip rilis dari repo ini (`ci/build-anykernel.sh` otomatis men-skip `mount_apex` untuk mencegah hang `losetup` di `frost`).
+- **Q: Wi-Fi tidak menyala setelah boot?**  
+  **A:** Kernel sudah memuat patch `icnss2` auto-retry probe untuk `qca_cld3_wlan.ko`. Pastikan Anda menggunakan ROM/vendor yang sesuai (`5.4.219` stock-based).
+
+---
+
+## 📜 Credits & License
+
+- [MiCode/Xiaomi_Kernel_OpenSource (`frost-r-oss`)](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/frost-r-oss)
+- [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next)
+- [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)
+- [AnyKernel3](https://github.com/osm0sis/AnyKernel3) by **osm0sis**
+- Struktur CI/CD & engineering diadaptasi dari [satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s](https://github.com/satrianaliqa/ReSukiSU-BakaSU-Samsung-A20s)
+
+Lisensi mengikuti kernel Linux ([GPL-2.0](COPYING)).
