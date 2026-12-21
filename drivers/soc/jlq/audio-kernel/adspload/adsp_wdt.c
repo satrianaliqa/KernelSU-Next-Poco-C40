@@ -20,6 +20,9 @@
 #include <linux/of_irq.h>
 #include <linux/of_address.h>
 #include <linux/sched/debug.h>
+#include <linux/io.h>
+#include <linux/preempt.h>
+#include <linux/irqflags.h>
 #include <linux/interrupt.h>
 #include <linux/kthread.h>
 #include <linux/delay.h>
@@ -442,7 +445,7 @@ static int adsp_wdt_probe(struct platform_device *pdev)
     platform_set_drvdata(pdev, wdt);
     wdt->dev = &pdev->dev;
 
-    pwdt = wdt;
+    WRITE_ONCE(pwdt, wdt);
 
     PR_INFO(MSG_TAG"%s: succ\n", __func__);
 
@@ -467,6 +470,8 @@ static int adsp_wdt_remove(struct platform_device *pdev)
         clk_put(wdt->pclk);
     }
 #endif
+
+    WRITE_ONCE(pwdt, NULL);
 
     platform_set_drvdata(pdev, NULL);
 
@@ -763,25 +768,36 @@ err1:
 
 void adsp_wdt_clk_disable(void)
 {
+    struct adsp_wdt_dev *wdt;
     void __iomem *audio_sysctrl = NULL;
     void __iomem *audio_sysctrl_wdt_clk_ctrl = NULL;
+    bool mapped = false;
     unsigned int val;
 
     pr_crit(MSG_TAG"%s\n", __func__);
 
-    audio_sysctrl = ioremap_nocache(AUDIO_SYSCTRL_BASE, 0x1000);
-    if (IS_ERR(audio_sysctrl)) {
-        pr_err(MSG_TAG"audio_sysctrl ioremap fail!\n");
-        return;
+    wdt = READ_ONCE(pwdt);
+    if (wdt && !IS_ERR_OR_NULL(wdt->audio_sysctrl_base)) {
+        audio_sysctrl = wdt->audio_sysctrl_base;
+    } else {
+        if (in_atomic() || irqs_disabled()) {
+            pr_err(MSG_TAG"audio_sysctrl not mapped in atomic context, skipping!\n");
+            return;
+        }
+        audio_sysctrl = ioremap_nocache(AUDIO_SYSCTRL_BASE, 0x1000);
+        if (!audio_sysctrl) {
+            pr_err(MSG_TAG"audio_sysctrl ioremap fail!\n");
+            return;
+        }
+        mapped = true;
     }
 
     audio_sysctrl_wdt_clk_ctrl = audio_sysctrl + AUDIO_SYSCTRL_WDT_CLK_CTRL_OFFSET;
     val = readl(audio_sysctrl_wdt_clk_ctrl);
     writel(val & 0xfffffffc, audio_sysctrl_wdt_clk_ctrl);  /*disable tclk(bit[0]) and pclk(bit[1])*/
 
-    if(!IS_ERR_OR_NULL(audio_sysctrl))
+    if (mapped)
         iounmap(audio_sysctrl);
-
 }
 EXPORT_SYMBOL(adsp_wdt_clk_disable);
 
