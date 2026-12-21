@@ -71,6 +71,9 @@
 #define ICNSS_MAX_PROBE_CNT		2
 #define ICNSS_PROBE_RETRY_MAX		15
 #define ICNSS_PROBE_RETRY_MS		2000
+/* Cap non-EPROBE_DEFER retries to avoid stock wlan.ko QDF_BUG (SSR_MAX_FAIL_CNT=3) */
+#define ICNSS_PROBE_IO_RETRY_MAX	1
+#define ICNSS_PROBE_IO_RETRY_MS		5000
 
 #define ICNSS_BDF_TYPE_DEFAULT         ICNSS_BDF_ELF
 
@@ -749,24 +752,34 @@ static void icnss_probe_retry_work_fn(struct work_struct *work)
 	icnss_driver_event_post(priv, ICNSS_DRIVER_EVENT_RETRY_PROBE, 0, NULL);
 }
 
-static void icnss_schedule_probe_retry(struct icnss_priv *priv)
+static void icnss_schedule_probe_retry(struct icnss_priv *priv, int err)
 {
+	int max_retries;
+	unsigned long delay_ms;
+
 	if (!priv->ops || test_bit(ICNSS_DRIVER_PROBED, &priv->state) ||
 	    test_bit(ICNSS_FW_DOWN, &priv->state))
 		return;
 
-	if (priv->probe_retry_cnt >= ICNSS_PROBE_RETRY_MAX) {
-		icnss_pr_err("Exceeded max probe retries (%d)\n",
-			     priv->probe_retry_cnt);
+	if (err == -EPROBE_DEFER) {
+		max_retries = ICNSS_PROBE_RETRY_MAX;
+		delay_ms = ICNSS_PROBE_RETRY_MS;
+	} else {
+		max_retries = ICNSS_PROBE_IO_RETRY_MAX;
+		delay_ms = ICNSS_PROBE_IO_RETRY_MS;
+	}
+
+	if (priv->probe_retry_cnt >= max_retries) {
+		icnss_pr_err("Exceeded max probe retries (%d/%d, err=%d)\n",
+			     priv->probe_retry_cnt, max_retries, err);
 		return;
 	}
 
 	priv->probe_retry_cnt++;
-	icnss_pr_info("Scheduling driver probe retry %d/%d in %dms\n",
-		      priv->probe_retry_cnt, ICNSS_PROBE_RETRY_MAX,
-		      ICNSS_PROBE_RETRY_MS);
+	icnss_pr_info("Scheduling driver probe retry %d/%d in %lums (err=%d)\n",
+		      priv->probe_retry_cnt, max_retries, delay_ms, err);
 	schedule_delayed_work(&priv->probe_retry_work,
-			      msecs_to_jiffies(ICNSS_PROBE_RETRY_MS));
+			      msecs_to_jiffies(delay_ms));
 }
 
 static int icnss_call_driver_probe(struct icnss_priv *priv)
@@ -806,7 +819,7 @@ static int icnss_call_driver_probe(struct icnss_priv *priv)
 
 out:
 	icnss_hw_power_off(priv);
-	icnss_schedule_probe_retry(priv);
+	icnss_schedule_probe_retry(priv, ret);
 	return ret;
 }
 
