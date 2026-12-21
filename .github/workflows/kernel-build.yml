@@ -246,7 +246,7 @@ jobs:
       - name: Generate SLSA build provenance attestation
         id: attest
         if: (inputs.ref == 'refs/heads/main' || (inputs.ref == '' && github.ref == 'refs/heads/main')) && github.event_name != 'pull_request'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ steps.release_prep.outputs.zip_path }}
 
