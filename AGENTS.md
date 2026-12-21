@@ -47,6 +47,8 @@ Comprehensive guide for AI coding agents working on **`satrianaliqa/KernelSU-Nex
 | `ci/check-kernel-config.sh` | Enforces required/forbidden resolved `.config` options |
 | `ci/check-kernel-image.sh` | Verifies compiled `out/Image.gz` (size bounds, gzip magic, `gzip -t`) |
 | `ci/build-anykernel.sh` | Packages AnyKernel3 zip (skips `mount_apex` for `frost` TWRP compatibility) |
+| `ci/build-updater.sh` | Packages `updater/` into `POCO-C40-Smart-Kernel-Updater.zip` |
+| `updater/` | Pure `/system/bin/sh` KernelSU-Next smart auto-updater module (`SHA256SUMS.txt` + TWRP ORS) |
 | `anykernel/anykernel.sh` | AnyKernel3 template for POCO C40 (`frost` Header v3 A/B boot install) |
 | `.github/workflows/kernel-build.yml` | Main CI build, attestation, and autonomous release workflow |
 | `.github/workflows/sync-dev-to-main.yml` | Manual `dev` → `main` merge & release trigger |

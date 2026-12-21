@@ -44,6 +44,7 @@ Full Linux **5.4.242** kernel source tree untuk **POCO C40 (`frost` / JLQ JR510,
 Setiap rilis di halaman [Releases](../../releases) dibuat otomatis oleh GitHub Actions dari branch `main` dan berisi:
 - **`POCO-C40-KernelSU-Next-<ver>-<sha>-flash.zip`** — AnyKernel3 flashable zip *(direkomendasikan)*
 - **`Image.gz`** — Raw compressed kernel image untuk repack manual via `magiskboot`
+- **`POCO-C40-Smart-Kernel-Updater.zip`** — Modul KernelSU-Next auto-updater pintar (cek harian + SHA-256 + gatekeeper + TWRP OpenRecoveryScript, deteksi otomatis `/proc/version`)
 - **`KernelSU_Next_*_release.apk`** — Official Manager APK (standard)
 - **`KernelSU_Next_*-spoofed_*-release.apk`** — Official Manager APK (spoofed package name)
 - **`SHA256SUMS.txt`** — Checksum SHA-256 semua asset

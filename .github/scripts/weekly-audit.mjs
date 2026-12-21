@@ -75,6 +75,7 @@ const PRIORITY_PREFIXES = [
   'security/selinux/ss/status.c',
   'ci/',
   'anykernel/',
+  'updater/',
   'configs/',
   'build_kernel.sh',
 ];
