@@ -65,6 +65,17 @@ log() {
     fi
 }
 
+is_daemon_pid_alive() {
+    local pid="$1"
+    [ -n "$pid" ] || return 1
+    case "$pid" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    kill -0 "$pid" 2>/dev/null || return 1
+    [ -r "/proc/$pid/cmdline" ] || return 1
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "kernel-auto-update"
+}
+
 read_file() {
     [ -f "$1" ] && cat "$1" 2>/dev/null | tr -d '\r\n'
 }
@@ -532,8 +543,10 @@ show_status() {
     echo "Verifying ver : ${verifying:-<tidak ada>}"
     echo "Attempts      : ${attempts:-0}/$MAX_ATTEMPTS"
     echo "Last check    : ${last_check:-<belum pernah>}"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    if is_daemon_pid_alive "$pid"; then
         echo "Daemon        : RUNNING (PID $pid)"
+    elif [ -n "$pid" ]; then
+        echo "Daemon        : STOPPED (stale PID $pid)"
     else
         echo "Daemon        : STOPPED"
     fi
@@ -577,12 +590,14 @@ run_daemon() {
 
     local old_pid
     old_pid="$(read_file "$PID_FILE")"
-    if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+    if is_daemon_pid_alive "$old_pid"; then
         echo "[INFO] Daemon sudah berjalan (PID $old_pid)."
         exit 0
+    elif [ -n "$old_pid" ]; then
+        log "[DAEMON] PID lama ($old_pid) stale/dipakai proses lain; mengambil alih."
     fi
     write_file "$PID_FILE" "$$"
-    trap 'rm -f "$PID_FILE"' EXIT INT TERM
+    trap 'if [ "$(read_file "$PID_FILE")" = "$$" ]; then rm -f "$PID_FILE"; fi' EXIT INT TERM
 
     log "[DAEMON] Dimulai (PID $$)"
 
