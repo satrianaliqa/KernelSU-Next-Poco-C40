@@ -23,6 +23,8 @@
 #include <linux/err.h>
 #include <linux/printk.h>
 #include <linux/io.h>
+#include <linux/preempt.h>
+#include <linux/irqflags.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
 #include <linux/sysfs.h>
@@ -53,6 +55,7 @@ static unsigned int audiosys_base;
 #ifdef ADSP_LPM
 
 static struct icc_path *adsp_icc_path = NULL;
+static void __iomem *audio_sysctrl_stall_base = NULL;
 
 int adsp_lpm_init(struct platform_device *pdev)
 {
@@ -94,6 +97,12 @@ void adsp_lpm_uninit(struct platform_device *pdev)
         icc_put(pdrvdata->icc);
 
     adsp_icc_path = NULL;
+
+    if (READ_ONCE(audio_sysctrl_stall_base)) {
+        void __iomem *base = READ_ONCE(audio_sysctrl_stall_base);
+        WRITE_ONCE(audio_sysctrl_stall_base, NULL);
+        iounmap(base);
+    }
 }
 
 int adsp_icc_set_bw(struct platform_device *pdev, u32 avg_bw, u32 peak_bw)
@@ -267,6 +276,15 @@ int adsp_ctrl_regs_base_init(struct platform_device *pdev)
     if (ret) {
         pr_err(MSG_TAG"audiosys-base error\n");
         return -EINVAL;
+    }
+
+    /* Pre-map AUDIO_SYSCTRL_BASE so adsp_stall() is safe in atomic panic context */
+    if (!READ_ONCE(audio_sysctrl_stall_base)) {
+        void __iomem *base = ioremap(AUDIO_SYSCTRL_BASE, 0x200);
+        if (!base)
+            pr_err(MSG_TAG"audiosys_base ioremap fail during init\n");
+        else
+            WRITE_ONCE(audio_sysctrl_stall_base, base);
     }
 
     return 0;
@@ -483,17 +501,27 @@ int adsp_rereset(void)
 void adsp_stall(void)
 {
     void __iomem *v;
+    bool mapped = false;
 
     pr_crit(MSG_TAG"%s\n", __func__);
 
     /*stall*/
-    v = ioremap(AUDIO_SYSCTRL_BASE, 0x200);
+    v = READ_ONCE(audio_sysctrl_stall_base);
     if (!v) {
-        pr_err(MSG_TAG"audiosys_base ioremap fail\n");
-        return;
+        if (in_atomic() || irqs_disabled()) {
+            pr_err(MSG_TAG"audiosys_base not mapped in atomic context, skipping stall!\n");
+            return;
+        }
+        v = ioremap(AUDIO_SYSCTRL_BASE, 0x200);
+        if (!v) {
+            pr_err(MSG_TAG"audiosys_base ioremap fail\n");
+            return;
+        }
+        mapped = true;
     }
     writel(0x1, v + 0xc);
-    iounmap(v);
+    if (mapped)
+        iounmap(v);
 }
 
 MODULE_SOFTDEP("pre: jlq_regulator rpm-smd-regulator");
