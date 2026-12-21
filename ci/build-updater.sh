@@ -3,11 +3,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-${ROOT_DIR}/out}"
+mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 UPDATER_DIR="${ROOT_DIR}/updater"
 ZIP_NAME="POCO-C40-Smart-Kernel-Updater.zip"
 ZIP_PATH="${OUT_DIR}/${ZIP_NAME}"
-
-mkdir -p "${OUT_DIR}"
 
 required_files=(
 	module.prop

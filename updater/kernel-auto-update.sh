@@ -105,6 +105,16 @@ calc_sha256() {
     fi
 }
 
+verify_zip() {
+    local file="$1"
+    if [ -x /data/adb/ksu/bin/busybox ]; then
+        /data/adb/ksu/bin/busybox unzip -tq "$file" >/dev/null 2>&1
+    else
+        # Fallback for Android ziptool (which lacks -t)
+        unzip -l "$file" >/dev/null 2>&1
+    fi
+}
+
 # ==============================================================================
 # GitHub Release Parser (Pure awk/sed/grep — no jq required)
 # ==============================================================================
@@ -116,25 +126,46 @@ fetch_latest_release() {
         "$API_URL" -o "$JSON_CACHE" 2>/dev/null
 }
 
-parse_tag_name() {
-    awk -F'"' '/"tag_name"[[:space:]]*:/ { print $4; exit }' "$JSON_CACHE"
+# Flatten GitHub Release JSON (works on BOTH compact single-line and pretty multi-line JSON
+# across Android one-true-awk / toybox / busybox without requiring jq)
+normalize_release_json() {
+    tr -d '\r\n' < "$JSON_CACHE" | awk '{
+        gsub(/\{/, "\n{\n")
+        gsub(/\}/, "\n}\n")
+        gsub(/,[[:space:]]*"/, ",\n\"")
+        print
+    }'
 }
 
-# Extract preferred kernel flash zip asset (prioritizes *-flash.zip)
+parse_tag_name() {
+    normalize_release_json | awk -F'"' '
+        /"tag_name"[[:space:]]*:/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i == "tag_name") { print $(i + 2); exit }
+            }
+        }'
+}
+
+# Extract preferred kernel flash zip asset (prioritizes *-flash.zip, skips updater zip)
 # Prints: "<name>|<size>|<url>"
 parse_flash_asset() {
-    awk '
+    normalize_release_json | awk '
     BEGIN {
-        name=""; size=""; url="";
+        in_assets=0; name=""; size=""; url="";
         best_name=""; best_size=""; best_url="";
         fb_name=""; fb_size=""; fb_url="";
     }
-    /"name"[[:space:]]*:/ {
+    /"assets"[[:space:]]*:/ { in_assets=1; next }
+    in_assets && /"tarball_url"[[:space:]]*:/ { in_assets=0 }
+    !in_assets { next }
+    /"name"[[:space:]]*:[[:space:]]*"/ {
         line=$0
         sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", line)
         sub(/".*/, "", line)
         if (line ~ /\.zip$/ && line !~ /Smart-Kernel-Updater/) {
             name=line; size=""; url=""
+        } else if (line ~ /^github-actions\[bot\]$/) {
+            # Ignore uploader login inside asset object
         } else {
             name=""
         }
@@ -163,14 +194,17 @@ parse_flash_asset() {
         } else if (fb_url != "") {
             print fb_name "|" fb_size "|" fb_url
         }
-    }' "$JSON_CACHE"
+    }'
 }
 
 # Extract SHA256SUMS.txt URL if published alongside the release
 parse_sums_url() {
-    awk '
-    BEGIN { name=""; url=""; }
-    /"name"[[:space:]]*:/ {
+    normalize_release_json | awk '
+    BEGIN { in_assets=0; name=""; url=""; }
+    /"assets"[[:space:]]*:/ { in_assets=1; next }
+    in_assets && /"tarball_url"[[:space:]]*:/ { in_assets=0 }
+    !in_assets { next }
+    /"name"[[:space:]]*:[[:space:]]*"/ {
         line=$0
         sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", line)
         sub(/".*/, "", line)
@@ -187,7 +221,7 @@ parse_sums_url() {
         url=line
         print url
         exit
-    }' "$JSON_CACHE"
+    }'
 }
 
 # Read embedded kernel version & short SHA from /proc/version
@@ -319,7 +353,7 @@ check_and_download() {
         fi
     fi
 
-    if ! unzip -tq "$ZIP_PART" >/dev/null 2>&1; then
+    if ! verify_zip "$ZIP_PART"; then
         log "[VERIFY] File zip korup (unzip -t gagal)."
         rm -f "$ZIP_PART"
         return 1

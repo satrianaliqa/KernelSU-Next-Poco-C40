@@ -28,7 +28,7 @@ Diadaptasi dari `A20s-Smart-Kernel-Updater` dengan peningkatan **verifikasi SHA-
 4. **Post-Boot Verification**: Setelah Android boot normal kembali, `verifying_version` otomatis dipindahkan ke `installed_version`.
 
 > [!NOTE]
-> Karena POCO C40 adalah perangkat A/B dengan `/cache -> /data/cache`, jika perangkat menggunakan enkripsi FBE (`ro.crypto.state=encrypted`), pastikan TWRP Anda mendukung auto-decrypt `/data` (biasanya tanpa PIN/password lockscreen) agar OpenRecoveryScript berjalan tanpa interaksi manual.
+> Pada real hardware POCO C40 (`frost`, A/B dengan `/cache -> /data/cache`), TWRP 3.7.0 berhasil auto-decrypt `/data`, namun **tidak otomatis mengeksekusi** `/cache/recovery/openrecoveryscript` maupun `/data/recovery/openrecoveryscript` saat `reboot recovery` (karena `recovery.fstab` A/B tidak memiliki partisi `/cache`). Gunakan `check` untuk download + verifikasi SHA-256 otomatis, lalu flash zip di `/data/adb/kernel-updater/update.zip` lewat TWRP (`Install` atau `adb shell twrp install /data/adb/kernel-updater/update.zip`).
 
 ---
 
