@@ -73,7 +73,7 @@ jobs:
 
       - name: Cache pinned AOSP clang-r416183b toolchain
         id: toolchain-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: toolchain/clang-r416183b
           key: clang-r416183b-54220fd601050b350b2af7adc913089ebf0e7aed
