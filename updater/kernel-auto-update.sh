@@ -1,0 +1,617 @@
+#!/system/bin/sh
+# ==============================================================================
+# POCO C40 (frost) Smart Kernel Auto-Updater (Pure /system/bin/sh)
+# Repo: satrianaliqa/KernelSU-Next-Poco-C40
+# Adaptasi dari ReSukiSU-BakaSU-Samsung-A20s dengan verifikasi SHA-256
+# ==============================================================================
+
+export PATH="/system/bin:/data/adb/ksu/bin:$PATH"
+
+REPO="satrianaliqa/KernelSU-Next-Poco-C40"
+API_URL="https://api.github.com/repos/$REPO/releases/latest"
+UA="POCO-C40-Kernel-AutoUpdater/1.0"
+
+# Paths (semua di /data/adb, tidak menyentuh /sdcard)
+MODULE_DIR="/data/adb/modules/pococ40-kernel-updater"
+BASE_DIR="/data/adb/kernel-updater"
+STATE_DIR="/data/adb/kernel-updater"
+ZIP="$BASE_DIR/update.zip"
+ZIP_PART="$BASE_DIR/update.zip.part"
+DONE_ZIP="$BASE_DIR/update.zip.done"
+SUMS_FILE="$STATE_DIR/SHA256SUMS.txt"
+ORS="/cache/recovery/openrecoveryscript"
+
+LOG_FILE="$STATE_DIR/updater.log"
+PID_FILE="$STATE_DIR/daemon.pid"
+INSTALLED_FILE="$STATE_DIR/installed_version"
+PENDING_FILE="$STATE_DIR/pending_version"
+VERIFY_FILE="$STATE_DIR/verifying_version"
+ATTEMPTS_FILE="$STATE_DIR/attempts"
+FAILED_FILE="$STATE_DIR/failed_versions"
+LAST_CHECK_FILE="$STATE_DIR/last_check"
+JSON_CACHE="$STATE_DIR/latest_release.json"
+
+# Timing & Safety Thresholds
+CHECK_INTERVAL=86400          # Cek GitHub API setiap 24 jam (detik)
+GATE_INTERVAL=60              # Cek kondisi aman setiap 60 detik saat ada pending update
+SCREEN_OFF_MIN_SECONDS=1200   # Layar harus mati terus-menerus minimal 20 menit
+BATTERY_MIN_DISCHARGING=50    # Minimal 50% jika tidak sedang charge
+BATTERY_MIN_CHARGING=30       # Minimal 30% jika sedang charge
+TEMP_MAX_DECIC=380            # Suhu maksimal baterai 38.0°C (380 = 38.0°C)
+MAX_ATTEMPTS=2                # Maksimal percobaan flash untuk 1 versi yang sama
+LOG_MAX_BYTES=262144          # Rotasi log sederhana (~256 KB)
+
+# ==============================================================================
+# Helper Functions
+# ==============================================================================
+
+init_dirs() {
+    mkdir -p "$BASE_DIR" "$STATE_DIR"
+}
+
+log() {
+    local ts msg
+    ts="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 'unknown')"
+    msg="[$ts] $1"
+    echo "$msg"
+    mkdir -p "$STATE_DIR"
+    echo "$msg" >> "$LOG_FILE"
+    if [ -f "$LOG_FILE" ]; then
+        local sz
+        sz="$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)"
+        if [ "$sz" -gt "$LOG_MAX_BYTES" ]; then
+            tail -n 300 "$LOG_FILE" > "${LOG_FILE}.tmp" && mv "${LOG_FILE}.tmp" "$LOG_FILE"
+        fi
+    fi
+}
+
+read_file() {
+    [ -f "$1" ] && cat "$1" 2>/dev/null | tr -d '\r\n'
+}
+
+write_file() {
+    printf '%s\n' "$2" > "$1"
+}
+
+is_failed_version() {
+    local ver="$1"
+    [ -f "$FAILED_FILE" ] && grep -Fxq "$ver" "$FAILED_FILE" 2>/dev/null
+}
+
+mark_failed_version() {
+    local ver="$1"
+    if ! is_failed_version "$ver"; then
+        echo "$ver" >> "$FAILED_FILE"
+    fi
+}
+
+is_frost_device() {
+    local dev
+    dev="$(getprop ro.product.device 2>/dev/null)"
+    case "$dev" in
+        frost*|220333*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+calc_sha256() {
+    local file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$file" | awk '{print $1}'
+    elif [ -x /data/adb/ksu/bin/busybox ]; then
+        /data/adb/ksu/bin/busybox sha256sum "$file" | awk '{print $1}'
+    else
+        echo ""
+    fi
+}
+
+# ==============================================================================
+# GitHub Release Parser (Pure awk/sed/grep — no jq required)
+# ==============================================================================
+
+fetch_latest_release() {
+    curl -fsSL --connect-timeout 15 --max-time 45 \
+        -H "User-Agent: $UA" \
+        -H "Accept: application/vnd.github+json" \
+        "$API_URL" -o "$JSON_CACHE" 2>/dev/null
+}
+
+parse_tag_name() {
+    awk -F'"' '/"tag_name"[[:space:]]*:/ { print $4; exit }' "$JSON_CACHE"
+}
+
+# Extract preferred kernel flash zip asset (prioritizes *-flash.zip)
+# Prints: "<name>|<size>|<url>"
+parse_flash_asset() {
+    awk '
+    BEGIN {
+        name=""; size=""; url="";
+        best_name=""; best_size=""; best_url="";
+        fb_name=""; fb_size=""; fb_url="";
+    }
+    /"name"[[:space:]]*:/ {
+        line=$0
+        sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", line)
+        sub(/".*/, "", line)
+        if (line ~ /\.zip$/ && line !~ /Smart-Kernel-Updater/) {
+            name=line; size=""; url=""
+        } else {
+            name=""
+        }
+    }
+    name != "" && /"size"[[:space:]]*:/ {
+        line=$0
+        sub(/.*"size"[[:space:]]*:[[:space:]]*/, "", line)
+        sub(/[^0-9].*/, "", line)
+        size=line
+    }
+    name != "" && /"browser_download_url"[[:space:]]*:/ {
+        line=$0
+        sub(/.*"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", line)
+        sub(/".*/, "", line)
+        url=line
+        if (name ~ /-flash\.zip$/) {
+            best_name=name; best_size=size; best_url=url
+        } else if (fb_name == "") {
+            fb_name=name; fb_size=size; fb_url=url
+        }
+        name=""; size=""; url=""
+    }
+    END {
+        if (best_url != "") {
+            print best_name "|" best_size "|" best_url
+        } else if (fb_url != "") {
+            print fb_name "|" fb_size "|" fb_url
+        }
+    }' "$JSON_CACHE"
+}
+
+# Extract SHA256SUMS.txt URL if published alongside the release
+parse_sums_url() {
+    awk '
+    BEGIN { name=""; url=""; }
+    /"name"[[:space:]]*:/ {
+        line=$0
+        sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", line)
+        sub(/".*/, "", line)
+        if (line == "SHA256SUMS.txt") {
+            name=line; url=""
+        } else {
+            name=""
+        }
+    }
+    name != "" && /"browser_download_url"[[:space:]]*:/ {
+        line=$0
+        sub(/.*"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", line)
+        sub(/".*/, "", line)
+        url=line
+        print url
+        exit
+    }' "$JSON_CACHE"
+}
+
+# Read embedded kernel version & short SHA from /proc/version
+# Example: (builder@c40-1.0.001-g01dc44f1) -> "1.0.001 01dc44f1"
+get_running_kernel_id() {
+    RUNNING_VER=""
+    RUNNING_SHA=""
+    local parsed
+    parsed="$(sed -nE 's/.*c40-([0-9]+\.[0-9]+\.[0-9]+)-g([0-9a-f]{7,}).*/\1 \2/p' /proc/version 2>/dev/null | head -n 1)"
+    if [ -n "$parsed" ]; then
+        RUNNING_VER="$(echo "$parsed" | awk '{print $1}')"
+        RUNNING_SHA="$(echo "$parsed" | awk '{print $2}')"
+    fi
+}
+
+# ==============================================================================
+# Post-Boot Verification
+# ==============================================================================
+
+verify_after_boot() {
+    local ver
+    ver="$(read_file "$VERIFY_FILE")"
+    [ -z "$ver" ] && return 0
+
+    log "[VERIFY] Sistem berhasil boot setelah flash versi: $ver (kernel: $(uname -r), slot: $(getprop ro.boot.slot_suffix 2>/dev/null))"
+    write_file "$INSTALLED_FILE" "$ver"
+    rm -f "$VERIFY_FILE" "$PENDING_FILE" "$ATTEMPTS_FILE"
+    log "[VERIFY] Ditandai terpasang: $ver"
+}
+
+# ==============================================================================
+# Checker & Downloader
+# ==============================================================================
+
+check_and_download() {
+    init_dirs
+    local now
+    now="$(date +%s)"
+    log "[CHECK] Mengecek release terbaru dari $REPO ..."
+
+    if ! fetch_latest_release; then
+        log "[CHECK] Gagal menghubungi GitHub API (offline/rate limit)."
+        return 1
+    fi
+
+    write_file "$LAST_CHECK_FILE" "$now"
+
+    local tag asset_info asset_name asset_size asset_url sums_url version_id
+    tag="$(parse_tag_name)"
+    asset_info="$(parse_flash_asset)"
+    sums_url="$(parse_sums_url)"
+
+    if [ -z "$tag" ] || [ -z "$asset_info" ]; then
+        log "[CHECK] Tidak menemukan release tag atau asset .zip flash."
+        return 1
+    fi
+
+    asset_name="$(echo "$asset_info" | cut -d'|' -f1)"
+    asset_size="$(echo "$asset_info" | cut -d'|' -f2)"
+    asset_url="$(echo "$asset_info" | cut -d'|' -f3)"
+    version_id="${tag}:${asset_name}"
+
+    local installed pending
+    installed="$(read_file "$INSTALLED_FILE")"
+    pending="$(read_file "$PENDING_FILE")"
+
+    if [ "$version_id" = "$installed" ]; then
+        log "[CHECK] Sudah terbaru ($version_id). Skip."
+        return 0
+    fi
+
+    # Deteksi otomatis dari /proc/version (akurat bahkan saat fresh install!)
+    get_running_kernel_id
+    local tag_ver="${tag#v}"
+    if [ -n "$RUNNING_VER" ] && [ -n "$RUNNING_SHA" ]; then
+        if [ "$RUNNING_VER" = "$tag_ver" ] && echo "$asset_name" | grep -q "$RUNNING_SHA"; then
+            log "[CHECK] Kernel aktif ($RUNNING_VER / $RUNNING_SHA) sudah cocok dengan release terbaru ($version_id). Auto-mark installed & Skip."
+            write_file "$INSTALLED_FILE" "$version_id"
+            rm -f "$PENDING_FILE" "$VERIFY_FILE" "$ATTEMPTS_FILE"
+            return 0
+        fi
+    fi
+
+    if is_failed_version "$version_id"; then
+        log "[CHECK] Versi $version_id ditandai gagal sebelumnya. Skip auto-update."
+        return 0
+    fi
+
+    if [ "$version_id" = "$pending" ] && [ -f "$ZIP" ]; then
+        log "[CHECK] Versi $version_id sudah terdownload dan menunggu jadwal aman."
+        return 0
+    fi
+
+    log "[UPDATE] Ditemukan versi baru: $version_id (${asset_size} bytes)"
+    log "[DOWNLOAD] Mengunduh $asset_url ..."
+
+    rm -f "$ZIP_PART" "$SUMS_FILE"
+    if ! curl -fL --connect-timeout 20 --max-time 300 \
+        -H "User-Agent: $UA" \
+        "$asset_url" -o "$ZIP_PART"; then
+        log "[DOWNLOAD] Gagal mengunduh file."
+        rm -f "$ZIP_PART"
+        return 1
+    fi
+
+    local local_size
+    local_size="$(wc -c < "$ZIP_PART" 2>/dev/null || echo 0)"
+    if [ -n "$asset_size" ] && [ "$asset_size" -gt 0 ] && [ "$local_size" -ne "$asset_size" ]; then
+        log "[VERIFY] Ukuran file tidak cocok! Expected=$asset_size Got=$local_size"
+        rm -f "$ZIP_PART"
+        return 1
+    fi
+
+    # Verifikasi SHA-256 terhadap SHA256SUMS.txt jika tersedia
+    if [ -n "$sums_url" ]; then
+        if curl -fsSL --connect-timeout 15 --max-time 30 \
+            -H "User-Agent: $UA" "$sums_url" -o "$SUMS_FILE" 2>/dev/null; then
+            local expected_sha actual_sha
+            expected_sha="$(awk -v f="$asset_name" '$2 == f { print $1; exit }' "$SUMS_FILE")"
+            actual_sha="$(calc_sha256 "$ZIP_PART")"
+            if [ -n "$expected_sha" ] && [ -n "$actual_sha" ]; then
+                if [ "$expected_sha" != "$actual_sha" ]; then
+                    log "[VERIFY] SHA-256 TIDAK COCOK! Expected=$expected_sha Got=$actual_sha"
+                    rm -f "$ZIP_PART" "$SUMS_FILE"
+                    return 1
+                fi
+                log "[VERIFY] SHA-256 cocok ($actual_sha)."
+            fi
+        fi
+    fi
+
+    if ! unzip -tq "$ZIP_PART" >/dev/null 2>&1; then
+        log "[VERIFY] File zip korup (unzip -t gagal)."
+        rm -f "$ZIP_PART"
+        return 1
+    fi
+
+    mv -f "$ZIP_PART" "$ZIP"
+    write_file "$PENDING_FILE" "$version_id"
+    write_file "$ATTEMPTS_FILE" "0"
+    log "[READY] $version_id lolos verifikasi & siap di-flash saat kondisi aman."
+    return 0
+}
+
+# ==============================================================================
+# Smart Gatekeeper (Safe Conditions Check)
+# ==============================================================================
+
+get_battery_info() {
+    local dump
+    dump="$(dumpsys battery 2>/dev/null)"
+    BAT_LEVEL="$(echo "$dump" | awk '/^[[:space:]]*level:/ { print $2; exit }')"
+    BAT_TEMP="$(echo "$dump" | awk '/^[[:space:]]*temperature:/ { print $2; exit }')"
+    local ac usb wl
+    ac="$(echo "$dump" | awk '/AC powered:/ { print $3; exit }')"
+    usb="$(echo "$dump" | awk '/USB powered:/ { print $3; exit }')"
+    wl="$(echo "$dump" | awk '/Wireless powered:/ { print $3; exit }')"
+    if [ "$ac" = "true" ] || [ "$usb" = "true" ] || [ "$wl" = "true" ]; then
+        BAT_CHARGING=1
+    else
+        BAT_CHARGING=0
+    fi
+    [ -z "$BAT_LEVEL" ] && BAT_LEVEL=0
+    [ -z "$BAT_TEMP" ] && BAT_TEMP=999
+}
+
+is_screen_off() {
+    dumpsys power 2>/dev/null | grep -q "Display Power: state=OFF"
+}
+
+is_in_call() {
+    dumpsys telephony.registry 2>/dev/null | grep "mCallState=" | grep -vq "mCallState=0"
+}
+
+is_media_playing() {
+    dumpsys audio 2>/dev/null | grep "AudioPlaybackConfiguration" | grep -q "state:started"
+}
+
+check_gates() {
+    get_battery_info
+
+    if ! is_frost_device; then
+        GATE_REASON="perangkat bukan POCO C40 (frost)"
+        return 1
+    fi
+
+    if is_in_call; then
+        GATE_REASON="sedang ada panggilan telepon"
+        return 1
+    fi
+
+    if is_media_playing; then
+        GATE_REASON="sedang memutar audio/media"
+        return 1
+    fi
+
+    if [ "$BAT_CHARGING" -eq 1 ]; then
+        if [ "$BAT_LEVEL" -lt "$BATTERY_MIN_CHARGING" ]; then
+            GATE_REASON="baterai charging terlalu rendah (${BAT_LEVEL}% < ${BATTERY_MIN_CHARGING}%)"
+            return 1
+        fi
+    else
+        if [ "$BAT_LEVEL" -lt "$BATTERY_MIN_DISCHARGING" ]; then
+            GATE_REASON="baterai terlalu rendah (${BAT_LEVEL}% < ${BATTERY_MIN_DISCHARGING}%)"
+            return 1
+        fi
+    fi
+
+    if [ "$BAT_TEMP" -ge "$TEMP_MAX_DECIC" ]; then
+        GATE_REASON="suhu baterai terlalu tinggi (${BAT_TEMP} >= ${TEMP_MAX_DECIC})"
+        return 1
+    fi
+
+    if ! is_screen_off; then
+        GATE_REASON="layar sedang aktif (ON)"
+        return 1
+    fi
+
+    GATE_REASON="semua syarat aman terpenuhi"
+    return 0
+}
+
+# ==============================================================================
+# Flash Execution via TWRP OpenRecoveryScript
+# ==============================================================================
+
+execute_flash() {
+    local mode="$1" # "auto" or "manual"
+    if ! is_frost_device; then
+        log "[FLASH] Dibatalkan: perangkat bukan POCO C40 (frost)."
+        return 1
+    fi
+    if [ ! -f "$ZIP" ]; then
+        log "[FLASH] File tidak ditemukan: $ZIP"
+        return 1
+    fi
+
+    local pending attempts crypto
+    pending="$(read_file "$PENDING_FILE")"
+    attempts="$(read_file "$ATTEMPTS_FILE")"
+    [ -z "$attempts" ] && attempts=0
+
+    crypto="$(getprop ro.crypto.state 2>/dev/null)"
+    if [ "$crypto" = "encrypted" ]; then
+        log "[INFO] Data terenkripsi (ro.crypto.state=encrypted); pastikan TWRP dapat auto-decrypt /data agar OpenRecoveryScript berjalan tanpa PIN."
+    fi
+
+    if [ "$mode" = "auto" ] && [ -n "$pending" ]; then
+        if [ "$attempts" -ge "$MAX_ATTEMPTS" ]; then
+            log "[GUARD] Percobaan untuk $pending sudah mencapai batas ($MAX_ATTEMPTS). Tandai gagal."
+            mark_failed_version "$pending"
+            rm -f "$PENDING_FILE" "$ATTEMPTS_FILE"
+            return 1
+        fi
+        attempts=$((attempts + 1))
+        write_file "$ATTEMPTS_FILE" "$attempts"
+        write_file "$VERIFY_FILE" "$pending"
+    fi
+
+    log "[FLASH] Menyiapkan OpenRecoveryScript ($mode, slot=$(getprop ro.boot.slot_suffix 2>/dev/null)) untuk: ${pending:-manual update.zip}"
+
+    mkdir -p /cache/recovery
+    cat << EOF > "$ORS"
+install $ZIP
+cmd mv $ZIP $DONE_ZIP
+cmd sync
+cmd sleep 3
+reboot system
+EOF
+    chmod 644 "$ORS"
+
+    if [ $? -ne 0 ]; then
+        log "[FLASH] Gagal menulis $ORS"
+        return 1
+    fi
+
+    sync
+    log "[FLASH] Rebooting ke TWRP sekarang..."
+    reboot recovery
+}
+
+# ==============================================================================
+# Commands
+# ==============================================================================
+
+show_status() {
+    init_dirs
+    local installed pending verifying attempts last_check pid
+    installed="$(read_file "$INSTALLED_FILE")"
+    pending="$(read_file "$PENDING_FILE")"
+    verifying="$(read_file "$VERIFY_FILE")"
+    attempts="$(read_file "$ATTEMPTS_FILE")"
+    last_check="$(read_file "$LAST_CHECK_FILE")"
+    pid="$(read_file "$PID_FILE")"
+
+    echo "=== POCO C40 Smart Kernel Auto-Updater ==="
+    echo "Repo          : $REPO"
+    echo "Device        : $(getprop ro.product.device 2>/dev/null) (slot: $(getprop ro.boot.slot_suffix 2>/dev/null), crypto: $(getprop ro.crypto.state 2>/dev/null))"
+    echo "Kernel aktif  : $(uname -r)"
+    get_running_kernel_id
+    if [ -n "$RUNNING_VER" ]; then
+        echo "Kernel ID     : $RUNNING_VER (sha: $RUNNING_SHA)"
+    else
+        echo "Kernel ID     : <legacy — belum ada ID c40-<ver>-g<sha> di /proc/version>"
+    fi
+    echo "Installed ver : ${installed:-<belum dicatat>}"
+    echo "Pending ver   : ${pending:-<tidak ada>}"
+    echo "Verifying ver : ${verifying:-<tidak ada>}"
+    echo "Attempts      : ${attempts:-0}/$MAX_ATTEMPTS"
+    echo "Last check    : ${last_check:-<belum pernah>}"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        echo "Daemon        : RUNNING (PID $pid)"
+    else
+        echo "Daemon        : STOPPED"
+    fi
+    echo "Failed list   :"
+    if [ -s "$FAILED_FILE" ]; then
+        sed 's/^/  - /' "$FAILED_FILE"
+    else
+        echo "  (kosong)"
+    fi
+
+    check_gates
+    local gate_rc=$?
+    echo "Battery       : ${BAT_LEVEL}% (charging=$BAT_CHARGING, temp=${BAT_TEMP}/10 C)"
+    echo "Gate status   : $([ $gate_rc -eq 0 ] && echo 'AMAN' || echo 'TUNDA') — $GATE_REASON"
+    echo "=== 10 Log Terakhir ==="
+    [ -f "$LOG_FILE" ] && tail -n 10 "$LOG_FILE" || echo "(belum ada log)"
+}
+
+mark_installed_latest() {
+    init_dirs
+    if ! fetch_latest_release; then
+        echo "[ERROR] Gagal mengambil data release terbaru dari GitHub."
+        return 1
+    fi
+    local tag asset_info asset_name version_id
+    tag="$(parse_tag_name)"
+    asset_info="$(parse_flash_asset)"
+    asset_name="$(echo "$asset_info" | cut -d'|' -f1)"
+    if [ -z "$tag" ] || [ -z "$asset_name" ]; then
+        echo "[ERROR] Gagal parse release terbaru."
+        return 1
+    fi
+    version_id="${tag}:${asset_name}"
+    write_file "$INSTALLED_FILE" "$version_id"
+    rm -f "$PENDING_FILE" "$VERIFY_FILE" "$ATTEMPTS_FILE"
+    log "[MARK] Versi terbaru ditandai sudah terpasang: $version_id"
+}
+
+run_daemon() {
+    init_dirs
+
+    local old_pid
+    old_pid="$(read_file "$PID_FILE")"
+    if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+        echo "[INFO] Daemon sudah berjalan (PID $old_pid)."
+        exit 0
+    fi
+    write_file "$PID_FILE" "$$"
+    trap 'rm -f "$PID_FILE"' EXIT INT TERM
+
+    log "[DAEMON] Dimulai (PID $$)"
+
+    while [ "$(getprop sys.boot_completed)" != "1" ]; do
+        sleep 10
+    done
+    sleep 20
+
+    verify_after_boot
+
+    local screen_off_since=0
+
+    while true; do
+        local now last_check elapsed
+        now="$(date +%s)"
+        last_check="$(read_file "$LAST_CHECK_FILE")"
+        [ -z "$last_check" ] && last_check=0
+        elapsed=$((now - last_check))
+
+        if [ "$elapsed" -ge "$CHECK_INTERVAL" ]; then
+            check_and_download
+        fi
+
+        if [ -f "$MODULE_DIR/disable" ]; then
+            log "[DAEMON] Modul dinonaktifkan dari manager. Berhenti."
+            exit 0
+        fi
+
+        if [ -f "$PENDING_FILE" ] && [ -f "$ZIP" ]; then
+            if is_screen_off; then
+                [ "$screen_off_since" -eq 0 ] && screen_off_since="$now"
+            else
+                screen_off_since=0
+            fi
+
+            if check_gates; then
+                local off_dur
+                off_dur=$((now - screen_off_since))
+                if [ "$screen_off_since" -gt 0 ] && [ "$off_dur" -ge "$SCREEN_OFF_MIN_SECONDS" ]; then
+                    log "[GATE] Semua syarat aman & layar mati selama ${off_dur}s! Menjalankan auto-flash..."
+                    execute_flash "auto"
+                fi
+            fi
+            sleep "$GATE_INTERVAL"
+        else
+            screen_off_since=0
+            sleep 300
+        fi
+    done
+}
+
+# ==============================================================================
+# Entry Point
+# ==============================================================================
+
+case "${1:-daemon}" in
+    daemon)         run_daemon ;;
+    check)          check_and_download ;;
+    status)         show_status ;;
+    flash-now)      execute_flash "manual" ;;
+    mark-installed) mark_installed_latest ;;
+    *)
+        echo "Penggunaan: $0 {daemon|check|status|flash-now|mark-installed}"
+        exit 1
+        ;;
+esac

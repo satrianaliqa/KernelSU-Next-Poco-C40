@@ -1,0 +1,6 @@
+id=pococ40-kernel-updater
+name=POCO C40 Smart Kernel Auto-Updater
+version=v1.0.0
+versionCode=100
+author=satrianaliqa
+description=Pure shell auto-updater untuk kernel POCO C40 (frost) dari GitHub Releases (daily check + SHA-256 verify + smart gatekeeper + TWRP ORS).

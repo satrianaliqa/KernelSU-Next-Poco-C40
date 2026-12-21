@@ -120,13 +120,14 @@ jobs:
 
       - name: Validate build scripts
         run: |
-          sh -n anykernel/anykernel.sh
+          sh -n anykernel/anykernel.sh updater/customize.sh updater/service.sh \
+            updater/uninstall.sh updater/kernel-auto-update.sh
           bash -n build_kernel.sh ci/check-kernel-config.sh \
             ci/check-kernel-source.sh ci/check-kernel-image.sh \
-            ci/build-anykernel.sh
+            ci/build-anykernel.sh ci/build-updater.sh
           shellcheck build_kernel.sh ci/check-kernel-config.sh \
             ci/check-kernel-source.sh ci/check-kernel-image.sh \
-            ci/build-anykernel.sh
+            ci/build-anykernel.sh ci/build-updater.sh
 
       - name: Determine release version
         id: version
@@ -174,14 +175,15 @@ jobs:
           test -s out/System.map
           file out/Image.gz
 
-      - name: Package AnyKernel3 flashable zip & checksums
+      - name: Package AnyKernel3 flashable zip, updater module & checksums
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
         run: |
           set -euo pipefail
           bash ci/build-anykernel.sh out/Image.gz out/.config out
-          ZIP_NAME="$(basename "$(find out -maxdepth 1 -name 'POCO-C40-*.zip' | head -n 1)")"
-          (cd out && sha256sum "${ZIP_NAME}" Image.gz > SHA256SUMS.txt)
+          bash ci/build-updater.sh out
+          ZIP_NAME="$(basename "$(find out -maxdepth 1 -name 'POCO-C40-*.zip' ! -name '*Smart-Kernel-Updater*' | head -n 1)")"
+          (cd out && sha256sum "${ZIP_NAME}" Image.gz POCO-C40-Smart-Kernel-Updater.zip > SHA256SUMS.txt)
           cat out/SHA256SUMS.txt
 
       - name: Upload kernel build artifacts
@@ -204,7 +206,7 @@ jobs:
           RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
         run: |
           set -euo pipefail
-          ZIP_PATH="$(find out -maxdepth 1 -name 'POCO-C40-*.zip' | head -n 1)"
+          ZIP_PATH="$(find out -maxdepth 1 -name 'POCO-C40-*.zip' ! -name '*Smart-Kernel-Updater*' | head -n 1)"
           test -s "$ZIP_PATH"
           ZIP_NAME="$(basename "$ZIP_PATH")"
 
@@ -272,7 +274,9 @@ jobs:
             ATTEST_ARGS="out/release-attestation.json"
           fi
 
-          RELEASE_FILES=("$ZIP_PATH" "out/Image.gz" "$APK_STD_PATH")
+          UPDATER_PATH="out/POCO-C40-Smart-Kernel-Updater.zip"
+          UPDATER_SHA="$(sha256sum "$UPDATER_PATH" | awk '{print $1}')"
+          RELEASE_FILES=("$ZIP_PATH" "out/Image.gz" "$UPDATER_PATH" "$APK_STD_PATH")
           SPOOF_ASSET_LINE=""
           SPOOF_SHA_LINE=""
           if [ -n "${APK_SPOOF_PATH:-}" ] && [ -s "$APK_SPOOF_PATH" ]; then
@@ -290,6 +294,7 @@ jobs:
           {
             echo "${ZIP_SHA}  ${ZIP_NAME}"
             echo "${IMG_SHA}  Image.gz"
+            echo "${UPDATER_SHA}  POCO-C40-Smart-Kernel-Updater.zip"
             echo "${APK_STD_SHA}  ${APK_STD_NAME}"
             [ -n "$SPOOF_SHA_LINE" ] && echo "$SPOOF_SHA_LINE"
           } > out/SHA256SUMS.txt
@@ -320,6 +325,7 @@ jobs:
           ## Included Assets
           - **\`${ZIP_NAME}\`** — **AnyKernel3** flashable kernel zip (Header v3 / A/B safe, preserves existing ramdisk, skips \`mount_apex\` to avoid TWRP \`losetup\` hang on \`frost\`).
           - **\`Image.gz\`** — Raw compressed kernel image for manual \`magiskboot\` repack.
+          - **\`POCO-C40-Smart-Kernel-Updater.zip\`** — Autonomous KernelSU-Next module for daily update checking, SHA-256 verification, smart gatekeeper, and TWRP OpenRecoveryScript flashing (auto-detects \`builder@c40-<ver>-g<sha>\` from \`/proc/version\`).
           - **\`${APK_STD_NAME}\`** — Official, unmodified **KernelSU-Next Manager** from [\`KernelSU-Next\` \`${KSUN_TAG}\`](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/${KSUN_TAG}) (kernel pinned to \`e3292239\`, \`33313\`, **UAPI v5**).
           ${SPOOF_ASSET_LINE}
           - **\`SHA256SUMS.txt\`** — SHA-256 checksums for all binary assets.
