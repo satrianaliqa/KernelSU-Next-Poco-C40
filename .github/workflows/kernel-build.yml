@@ -59,7 +59,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Check out kernel
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
