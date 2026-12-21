@@ -185,7 +185,7 @@ jobs:
           cat out/SHA256SUMS.txt
 
       - name: Upload kernel build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pococ40-kernel-${{ github.sha }}
           if-no-files-found: error
