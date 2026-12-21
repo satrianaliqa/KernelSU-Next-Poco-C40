@@ -11,6 +11,8 @@ required=(
 	CONFIG_ARM64=y
 	CONFIG_KSU=y
 	CONFIG_KSU_MANUAL_HOOK=y
+	CONFIG_KSU_DEBUG=y
+	CONFIG_KSU_SUSFS_ENABLE_LOG=y
 	CONFIG_SHADOW_CALL_STACK=y
 	CONFIG_SHADOW_CALL_STACK_VMAP=y
 	CONFIG_OVERLAY_FS=y
@@ -21,7 +23,6 @@ required=(
 	CONFIG_KSU_SUSFS_SUS_MOUNT=y
 	CONFIG_KSU_SUSFS_SUS_KSTAT=y
 	CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-	CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
 	CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 	CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 	CONFIG_KSU_SUSFS_SUS_MAP=y
@@ -38,8 +39,7 @@ required=(
 )
 
 forbidden=(
-	CONFIG_KSU_DEBUG=y
-	CONFIG_KSU_SUSFS_ENABLE_LOG=y
+	CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
 )
 
 for option in "${required[@]}"; do
@@ -56,4 +56,4 @@ for option in "${forbidden[@]}"; do
 	fi
 done
 
-echo "Kernel configuration checks passed (production / non-debug)."
+echo "Kernel configuration checks passed (development / debug)."
