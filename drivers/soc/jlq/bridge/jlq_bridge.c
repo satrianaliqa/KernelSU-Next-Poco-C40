@@ -790,6 +790,10 @@ int bridge_name_open(const char *name, uint32_t edge,
 		return status;
 
 	mutex_lock(&drvdata->op_mutex);
+	if (drvdata->is_open) {
+		mutex_unlock(&drvdata->op_mutex);
+		return -EBUSY;
+	}
 	drvdata->notify = notify;
 	drvdata->priv = priv;
 	if (drvdata && drvdata->ops && drvdata->ops->open)
@@ -830,6 +834,8 @@ int bridge_release(struct bridge_channel *ch)
 			drvdata, drvdata ? drvdata->ops : NULL,
 			(drvdata && drvdata->ops) ? drvdata->ops->close : NULL);
 	}
+	drvdata->notify = NULL;
+	drvdata->priv = NULL;
 	mutex_unlock(&drvdata->op_mutex);
 	return status;
 }
