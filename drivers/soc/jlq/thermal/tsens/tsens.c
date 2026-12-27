@@ -286,7 +286,13 @@ static int tsens_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	ret = tsens_register(tmdev);
+	if (ret)
+		return ret;
+
 	tmdev->tsens_irq = platform_get_irq_byname(pdev, "tsens-upper-lower");
+	if (tmdev->tsens_irq < 0)
+		return tmdev->tsens_irq;
 
 	ret = devm_request_threaded_irq(dev, tmdev->tsens_irq, NULL,
 					tsens_isr_thread_fn,
@@ -303,13 +309,11 @@ static int tsens_probe(struct platform_device *pdev)
 			"overheat_interrupt", tmdev);
 		if (!ret)
 			enable_irq_wake(tmdev->tsens_overheat_irq);
-		else
+		else {
+			disable_irq_wake(tmdev->tsens_irq);
 			return ret;
+		}
 	}
-
-	ret = tsens_register(tmdev);
-	if (ret)
-		return ret;
 
 	platform_set_drvdata(pdev, tmdev);
 	tmdev->panic_notifier.notifier_call = dump_panic_temp;
@@ -326,6 +330,10 @@ static int tsens_remove(struct platform_device *pdev)
 
 	atomic_notifier_chain_unregister(&panic_notifier_list,
 					 &tmdev->panic_notifier);
+	if (tmdev->tsens_overheat_irq > 0)
+		disable_irq_wake(tmdev->tsens_overheat_irq);
+	if (tmdev->tsens_irq > 0)
+		disable_irq_wake(tmdev->tsens_irq);
 	if (tmdev->ops->disable)
 		tmdev->ops->disable(tmdev);
 
