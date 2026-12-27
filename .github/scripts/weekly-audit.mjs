@@ -18,7 +18,7 @@ if (!AI_BASE_URL || !AI_API_KEY || !AI_MODEL) {
 }
 
 const MAX_TOTAL_CHARS = Number(process.env.MAX_TOTAL_CHARS || 32000);
-const ALLOWED_EXT = new Set(['.c', '.h', '.S', '.sh', '.py', '.mjs', '.yml', '.yaml']);
+const ALLOWED_EXT = new Set(['.c', '.h', '.S', '.sh', '.py', '.mjs', '.yml', '.yaml', '.fragment']);
 const IGNORE_DIRS = new Set([
   '.git',
   'node_modules',
@@ -137,15 +137,15 @@ function shuffle(array) {
   return arr;
 }
 
-function formatWithLineNumbers(content) {
+function formatWithLineNumbers(content, startLine = 0) {
   return content
     .split('\n')
-    .map((line, idx) => `${idx + 1}: ${line}`)
+    .map((line, idx) => `${startLine + idx + 1}: ${line}`)
     .join('\n');
 }
 
 async function fetchOpenIssues() {
-  const url = `${GITHUB_API}/repos/${REPO}/issues?state=open&per_page=30`;
+  const url = `${GITHUB_API}/repos/${REPO}/issues?state=open&per_page=100`;
   const res = await fetch(url, {
     headers: {
       Authorization: `Bearer ${TOKEN}`,
@@ -193,11 +193,42 @@ function buildCodeContext(files, rootDir) {
     const block = `=== FILE: ${normalizedPath} ===\n${numbered}\n`;
 
     if (totalChars + block.length > MAX_TOTAL_CHARS) {
-      if (filesIncluded === 0) {
-        chunks.push(block.slice(0, MAX_TOTAL_CHARS));
-        sampledFiles.set(normalizedPath, raw);
-        totalChars = MAX_TOTAL_CHARS;
-        filesIncluded += 1;
+      const remaining = MAX_TOTAL_CHARS - totalChars;
+      if (remaining >= 2000) {
+        const lines = raw.split('\n');
+        const headerPrefix = `=== FILE: ${normalizedPath} ===\n`;
+        const maxBodyChars = Math.max(500, remaining - headerPrefix.length - 120);
+        let startLine = Math.floor(Math.random() * Math.max(1, lines.length));
+        let accChars = 0;
+        let endLine = startLine;
+        while (endLine < lines.length) {
+          const added = `${endLine + 1}: ${lines[endLine]}\n`.length;
+          if (endLine > startLine && accChars + added > maxBodyChars) {
+            break;
+          }
+          accChars += added;
+          endLine += 1;
+        }
+        if (accChars < maxBodyChars && startLine > 0) {
+          while (startLine > 0) {
+            const added = `${startLine}: ${lines[startLine - 1]}\n`.length;
+            if (accChars + added > maxBodyChars) {
+              break;
+            }
+            startLine -= 1;
+            accChars += added;
+          }
+        }
+        const sliceText = lines.slice(startLine, endLine).join('\n');
+        const windowedBlock =
+          `${headerPrefix}/* ... windowed lines ${startLine + 1}-${endLine} of ${lines.length} ... */\n` +
+          `${formatWithLineNumbers(sliceText, startLine)}\n`;
+        if (windowedBlock.length <= remaining) {
+          chunks.push(windowedBlock);
+          sampledFiles.set(normalizedPath, raw);
+          totalChars += windowedBlock.length;
+          filesIncluded += 1;
+        }
       }
       continue;
     }
