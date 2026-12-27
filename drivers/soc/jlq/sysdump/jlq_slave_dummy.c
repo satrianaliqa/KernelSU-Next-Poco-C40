@@ -200,7 +200,7 @@ static int jlq_dummy_parse_dt(struct platform_device *pdev,
 	data->supported_slaves =
 		of_property_count_strings(pdev->dev.of_node, key);
 
-	if (data->supported_slaves <= 0 || data->supported_slaves > 20) {
+	if (data->supported_slaves <= 0 || data->supported_slaves > 16) {
 		dev_err(&pdev->dev, "invalid dummy-slaves property");
 		return -EINVAL;
 	}
@@ -312,6 +312,8 @@ static int jlq_dummy_remove(struct platform_device *pdev)
 		g_data = NULL;
 	if (!data)
 		return 0;
+
+	devm_free_irq(&pdev->dev, data->irq, data);
 
 	for (i = 0; i < data->supported_slaves; i++)
 		kfree(data->slave_names[i]);
