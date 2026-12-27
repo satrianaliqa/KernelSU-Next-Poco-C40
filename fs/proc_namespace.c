@@ -167,19 +167,6 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	seq_puts(m, mnt->mnt_flags & MNT_READONLY ? " ro" : " rw");
 	show_mnt_opts(m, mnt);
 
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	/* Tagged fields ("foo:X" or "bar") */
-	if (IS_MNT_SHARED(r) && r->mnt_group_id < DEFAULT_KSU_MNT_GROUP_ID)
-		seq_printf(m, " shared:%i", r->mnt_group_id);
-	if (IS_MNT_SLAVE(r)) {
-		int master = r->mnt_master->mnt_group_id;
-		int dom = get_dominating_id(r, &p->root);
-		if (master < DEFAULT_KSU_MNT_GROUP_ID)
-			seq_printf(m, " master:%i", master);
-		if (dom && dom != master && dom < DEFAULT_KSU_MNT_GROUP_ID)
-			seq_printf(m, " propagate_from:%i", dom);
-	}
-#else
 	/* Tagged fields ("foo:X" or "bar") */
 	if (IS_MNT_SHARED(r))
 		seq_printf(m, " shared:%i", r->mnt_group_id);
@@ -190,7 +177,6 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 		if (dom && dom != master)
 			seq_printf(m, " propagate_from:%i", dom);
 	}
-#endif
 	if (IS_MNT_UNBINDABLE(r))
 		seq_puts(m, " unbindable");
 
@@ -336,7 +322,6 @@ static int susfs_show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	seq_puts(m, mnt->mnt_flags & MNT_READONLY ? " ro" : " rw");
 	show_mnt_opts(m, mnt);
 
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 	/* Tagged fields ("foo:X" or "bar") */
 	if (IS_MNT_SHARED(r) && r->mnt_group_id < DEFAULT_KSU_MNT_GROUP_ID)
 		seq_printf(m, " shared:%i", r->mnt_group_id);
@@ -348,18 +333,6 @@ static int susfs_show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 		if (dom && dom != master && dom < DEFAULT_KSU_MNT_GROUP_ID)
 			seq_printf(m, " propagate_from:%i", dom);
 	}
-#else
-	/* Tagged fields ("foo:X" or "bar") */
-	if (IS_MNT_SHARED(r))
-		seq_printf(m, " shared:%i", r->mnt_group_id);
-	if (IS_MNT_SLAVE(r)) {
-		int master = r->mnt_master->mnt_group_id;
-		int dom = get_dominating_id(r, &p->root);
-		seq_printf(m, " master:%i", master);
-		if (dom && dom != master)
-			seq_printf(m, " propagate_from:%i", dom);
-	}
-#endif
 	if (IS_MNT_UNBINDABLE(r))
 		seq_puts(m, " unbindable");
 
