@@ -1087,6 +1087,7 @@ static int icnss_qdss_trace_save_hdlr(struct icnss_priv *priv,
 
 	if (!priv->qdss_mem_seg_len) {
 		icnss_pr_err("Memory for QDSS trace is not available\n");
+		kfree(data);
 		return -ENOMEM;
 	}
 
@@ -1293,6 +1294,7 @@ static int icnss_driver_event_unregister_driver(struct icnss_priv *priv,
 {
 	cancel_delayed_work_sync(&priv->probe_retry_work);
 	priv->probe_retry_cnt = 0;
+	priv->probe_io_retry_cnt = 0;
 
 	if (!test_bit(ICNSS_DRIVER_PROBED, &priv->state)) {
 		priv->ops = NULL;
@@ -1325,10 +1327,9 @@ static int icnss_fw_crashed(struct icnss_priv *priv,
 	icnss_pr_dbg("FW crashed, state: 0x%lx\n", priv->state);
 
 	cancel_delayed_work(&priv->probe_retry_work);
-	set_bit(ICNSS_PD_RESTART, &priv->state);
+	if (!test_and_set_bit(ICNSS_PD_RESTART, &priv->state))
+		icnss_pm_stay_awake(priv);
 	clear_bit(ICNSS_FW_READY, &priv->state);
-
-	icnss_pm_stay_awake(priv);
 
 	if (test_bit(ICNSS_DRIVER_PROBED, &priv->state))
 		icnss_call_driver_uevent(priv, ICNSS_UEVENT_FW_CRASHED, NULL);
@@ -1503,9 +1504,8 @@ static int icnss_m3_dump_upload_req_hdlr(struct icnss_priv *priv,
 
 	for (i = 0; i < event_data->no_of_valid_segments; i++) {
 		memset(&segment, 0, sizeof(segment));
-		segment.v_address = devm_ioremap(&priv->pdev->dev,
-						event_data->m3_segment[i].addr,
-						event_data->m3_segment[i].size);
+		segment.v_address = ioremap(event_data->m3_segment[i].addr,
+					    event_data->m3_segment[i].size);
 		if (!segment.v_address) {
 			icnss_pr_err("Failed to ioremap M3 Dump region");
 			ret = -ENOMEM;
@@ -1541,11 +1541,13 @@ static int icnss_m3_dump_upload_req_hdlr(struct icnss_priv *priv,
 			icnss_pr_err("Failed to dump m3 %s segment, err = %d\n",
 				     event_data->m3_segment[i].name, ret);
 		}
+		iounmap(segment.v_address);
 	}
 send_resp:
 	icnss_wlfw_m3_dump_upload_done_send_sync(priv, event_data->pdev_id,
 						 status);
 
+	kfree(data);
 	return ret;
 }
 
@@ -2179,7 +2181,7 @@ static int icnss_get_service_location_notify(struct notifier_block *nb,
 
 free_handle:
 	for (i = 0; i < pd->total_domains; i++) {
-		if (notifier[i].handle)
+		if (!IS_ERR_OR_NULL(notifier[i].handle))
 			service_notif_unregister_notifier(notifier[i].handle,
 					&priv->service_notifier_nb);
 	}
@@ -2363,9 +2365,13 @@ static int icnss_tcdev_set_cur_state(struct thermal_cooling_device *tcdev,
 					unsigned long thermal_state)
 {
 	struct icnss_thermal_cdev *icnss_tcdev = tcdev->devdata;
-	struct device *dev = &penv->pdev->dev;
+	struct device *dev;
 	int ret = 0;
 
+	if (!penv || !penv->pdev || !icnss_tcdev)
+		return -ENODEV;
+
+	dev = &penv->pdev->dev;
 
 	if (!penv->ops || !penv->ops->set_therm_cdev_state)
 		return 0;
@@ -3064,6 +3070,9 @@ EXPORT_SYMBOL(icnss_wlan_disable);
 
 bool icnss_is_qmi_disable(struct device *dev)
 {
+	if (!penv)
+		return false;
+
 	return test_bit(SKIP_QMI, &penv->ctrl_params.quirks) ? true : false;
 }
 EXPORT_SYMBOL(icnss_is_qmi_disable);
@@ -4270,6 +4279,7 @@ static int icnss_pm_suspend(struct device *dev)
 
 	icnss_pr_vdbg("PM Suspend, state: 0x%lx\n", priv->state);
 
+	set_bit(ICNSS_PM_SUSPEND, &priv->state);
 	cancel_delayed_work_sync(&priv->probe_retry_work);
 
 	if (!priv->ops || !priv->ops->pm_suspend ||
@@ -4288,8 +4298,8 @@ static int icnss_pm_suspend(struct device *dev)
 			ret = icnss_send_smp2p(priv, ICNSS_POWER_SAVE_ENTER);
 		}
 		priv->stats.pm_suspend++;
-		set_bit(ICNSS_PM_SUSPEND, &priv->state);
 	} else {
+		clear_bit(ICNSS_PM_SUSPEND, &priv->state);
 		priv->stats.pm_suspend_err++;
 	}
 	return ret;
@@ -4319,6 +4329,11 @@ out:
 	if (ret == 0) {
 		priv->stats.pm_resume++;
 		clear_bit(ICNSS_PM_SUSPEND, &priv->state);
+		if (priv->ops && !test_bit(ICNSS_DRIVER_PROBED, &priv->state) &&
+		    test_bit(ICNSS_FW_READY, &priv->state) &&
+		    !test_bit(ICNSS_FW_DOWN, &priv->state) &&
+		    !test_bit(ICNSS_REMOVING, &priv->state))
+			icnss_schedule_probe_retry(priv, -EPROBE_DEFER);
 	} else {
 		priv->stats.pm_resume_err++;
 	}
@@ -4449,6 +4464,12 @@ out:
 static int icnss_pm_runtime_idle(struct device *dev)
 {
 	struct icnss_priv *priv = dev_get_drvdata(dev);
+
+	if (!priv || priv->magic != ICNSS_MAGIC) {
+		icnss_pr_err("Invalid drvdata for runtime idle: dev %pK, data %pK, magic 0x%x\n",
+			     dev, priv, priv ? priv->magic : 0);
+		return -EINVAL;
+	}
 
 	if (priv->device_id != WCN6750_DEVICE_ID) {
 		icnss_pr_err("Ignore runtime idle:\n");

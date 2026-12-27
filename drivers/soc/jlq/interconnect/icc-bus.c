@@ -9,6 +9,7 @@
 #include <linux/interconnect.h>
 #include <linux/interconnect-provider.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -28,22 +29,28 @@
 #define FREQ_TABLE_END			~1u
 static struct bus_peer_table g_tbl[NUM_PEER_CLK_MAX];
 static unsigned int g_num;
+static DEFINE_MUTEX(g_tbl_lock);
 
 //maybe unreasonable, TBD
 static int bus_icc_peer_level(struct bus_peer_table *table, u64 freq)
 {
 	size_t level;
 
+	if (!table->cnt)
+		return 0;
+
 	for (level = 0; level < table->cnt; level++)
 		if (freq <= table->freq[level])
 			break;
+	if (level >= table->cnt)
+		level = table->cnt - 1;
 	return level;
 }
 
 static int bus_icc_peer_set(struct bus_icc_provider *qp, u64 target_freq)
 {
 	struct bus_icc_peer *peer;
-	static struct bus_peer_table *table;
+	struct bus_peer_table *table = g_tbl;
 	struct clk *clk;
 	unsigned long new_freq, old_freq;
 	size_t i, old_level;
@@ -59,11 +66,16 @@ static int bus_icc_peer_set(struct bus_icc_provider *qp, u64 target_freq)
 		old_freq, new_freq);
 
 	peer = &qp->peer;
-	table = g_tbl;
 
+	mutex_lock(&g_tbl_lock);
 	for (i = 0; i < g_num; i++)
 		if (!strcmp(table[i].name, __clk_get_name(peer->clk)))
 			break;
+
+	if (i >= g_num) {
+		mutex_unlock(&g_tbl_lock);
+		return -EINVAL;
+	}
 
 	new_level = bus_icc_peer_level(&table[i], new_freq);
 	old_level = bus_icc_peer_level(&table[i], old_freq);
@@ -81,11 +93,14 @@ static int bus_icc_peer_set(struct bus_icc_provider *qp, u64 target_freq)
 	for (new_level = (table[i].cnt - 1); new_level >= 0; new_level--)
 		if (table[i].level[new_level])
 			break;
+	if (new_level < 0)
+		new_level = 0;
 
 	old_freq = clk_get_rate(peer->clk);
 	target_freq = (table[i].freq[new_level] / div);
 	new_freq = clk_round_rate(peer->clk, target_freq);
 	clk_set_rate(peer->clk, new_freq);
+	mutex_unlock(&g_tbl_lock);
 
 	icc_debug("%s:%s:clk(%s),target_freq(%lu),old_freq(%lu),new_freq(%lu)\n",
 		dev_name(qp->dev), __func__, __clk_get_name(peer->clk), target_freq,
@@ -96,25 +111,30 @@ static int bus_icc_peer_set(struct bus_icc_provider *qp, u64 target_freq)
 
 int bus_icc_peer_init(struct device *dev, struct bus_icc_provider *qp)
 {
-	struct bus_icc_peer *peer;
+	struct bus_icc_peer *peer = &qp->peer;
 	struct dev_pm_opp *opp;
 	unsigned long freq;
 	size_t cnt = 0, i = 0;
 
 	qp->peer_bus = of_property_read_bool(dev->of_node, "bus,peer-bus");
 	if (qp->peer_bus) {
-		if (g_num >= NUM_PEER_CLK_MAX)
+		mutex_lock(&g_tbl_lock);
+		if (g_num >= NUM_PEER_CLK_MAX) {
+			mutex_unlock(&g_tbl_lock);
 			return -EINVAL;
-		peer = &qp->peer;
+		}
 		peer->clk = devm_clk_get(dev, "peer");
 		if (IS_ERR(peer->clk))
 			goto free;
 
 		for (i = 0; i < g_num; i++)
-			if (!strcmp(g_tbl[i].name, __clk_get_name(peer->clk)))
+			if (!strcmp(g_tbl[i].name, __clk_get_name(peer->clk))) {
+				mutex_unlock(&g_tbl_lock);
 				return 0;
+			}
 
-		strcpy(g_tbl[g_num].name, __clk_get_name(peer->clk));
+		strlcpy(g_tbl[g_num].name, __clk_get_name(peer->clk),
+			sizeof(g_tbl[g_num].name));
 
 		cnt = dev_pm_opp_get_opp_count(dev);
 		if (cnt <= 0)
@@ -122,6 +142,8 @@ int bus_icc_peer_init(struct device *dev, struct bus_icc_provider *qp)
 
 		g_tbl[g_num].freq = devm_kcalloc(dev, (cnt + 1), sizeof(u64), GFP_KERNEL);
 		g_tbl[g_num].level = devm_kcalloc(dev, (cnt + 1), sizeof(u32), GFP_KERNEL);
+		if (!g_tbl[g_num].freq || !g_tbl[g_num].level)
+			goto free;
 		g_tbl[g_num].cnt = (cnt + 1);
 
 		for (i = 0, freq = 0; i < cnt; i++, freq++) {
@@ -133,16 +155,25 @@ int bus_icc_peer_init(struct device *dev, struct bus_icc_provider *qp)
 		}
 		g_tbl[g_num].freq[i] = FREQ_TABLE_END;
 		g_num++;
+		mutex_unlock(&g_tbl_lock);
 	}
 
 	return 0;
 free:
-	if (g_tbl[g_num].freq)
+	if (g_tbl[g_num].freq) {
 		devm_kfree(dev, g_tbl[g_num].freq);
-	if (g_tbl[g_num].level)
+		g_tbl[g_num].freq = NULL;
+	}
+	if (g_tbl[g_num].level) {
 		devm_kfree(dev, g_tbl[g_num].level);
-	if (peer->clk)
+		g_tbl[g_num].level = NULL;
+	}
+	g_tbl[g_num].cnt = 0;
+	if (!IS_ERR_OR_NULL(peer->clk)) {
 		devm_clk_put(dev, peer->clk);
+		peer->clk = NULL;
+	}
+	mutex_unlock(&g_tbl_lock);
 
 	return -ENOMEM;
 }

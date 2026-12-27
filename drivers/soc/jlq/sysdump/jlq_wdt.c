@@ -96,16 +96,22 @@ void kick_watchdog(struct jlq_wdog_data *wdt)
 
 void touch_watchdog(void)
 {
+	if (!wdog_data)
+		return;
+
 	kick_watchdog(wdog_data);
 }
 EXPORT_SYMBOL(touch_watchdog);
 
 static irqreturn_t jlq_wdt_interrupt(int irq, void *dev_id)
 {
-	struct jlq_wdog_data *wdt = wdog_data;
+	struct jlq_wdog_data *wdt = dev_id;
 
-	wdog_data->last_pet_time = ktime_get();
-	wdog_data->timer_counter_val = arch_timer_read_counter();
+	if (!wdt)
+		return IRQ_NONE;
+
+	wdt->last_pet_time = ktime_get();
+	wdt->timer_counter_val = arch_timer_read_counter();
 	time64_to_tm(ktime_get_real_seconds(), 0 , &wdt->kick_wdog_tm);
 
 	jlq_wdt_int_clr(wdt);
@@ -144,6 +150,10 @@ static void jlq_wdt_set_top(struct jlq_wdog_data *wdog_data)
 		wdog_data->clk_rate = clk_get_rate(wdog_data->clk);
 
 	clk = wdog_data->clk_rate;
+	if (!clk) {
+		dev_err(wdog_data->dev, "wdt clock rate is 0\n");
+		return;
+	}
 
 	/*
 	 * Iterate over the timeout values until we find the closest match. We
@@ -272,29 +282,33 @@ static int jlq_wdt_probe(struct platform_device *pdev)
 		goto error;
 	}
 
-	if (devm_request_irq(&pdev->dev, wdt->bark_irq, jlq_wdt_interrupt,
-	                     IRQF_TRIGGER_HIGH, "jlq_wdt", NULL)) {
-		ret = -EIO;
-		goto error;
-	}
-
 	ret = of_property_read_u32(pdev->dev.of_node, "jlq,bark-time",
 	                           &wdt->bark_time);
 	if (ret) {
 		dev_err(&pdev->dev, "reading bark time failed\n");
-		return -ENXIO;
+		ret = -ENXIO;
+		goto error;
 	}
 
 	wdt->dev = &pdev->dev;
 	wdt->rstc = devm_reset_control_get_exclusive(&pdev->dev, "wdt0-reset");
 	if (IS_ERR(wdt->rstc)) {
 		dev_err(wdt->dev, "get reset failed\n");
-		return PTR_ERR(wdt->rstc);
+		ret = PTR_ERR(wdt->rstc);
+		goto error;
 	}
 
 	platform_set_drvdata(pdev, wdt);
-	jlq_wdt_hw_init(wdt);
 	wdog_data = wdt;
+	jlq_wdt_hw_init(wdt);
+
+	if (devm_request_irq(&pdev->dev, wdt->bark_irq, jlq_wdt_interrupt,
+	                     IRQF_TRIGGER_HIGH, "jlq_wdt", wdt)) {
+		jlq_wdt_disable(wdt);
+		wdog_data = NULL;
+		ret = -EIO;
+		goto error;
+	}
 
 	return 0;
 
@@ -306,10 +320,12 @@ out:
 
 static int jlq_wdt_remove(struct platform_device *pdev)
 {
-	struct jlq_wdog_data *wdog_data = platform_get_drvdata(pdev);
+	struct jlq_wdog_data *wdt = platform_get_drvdata(pdev);
 
-	jlq_wdt_disable(wdog_data);
-	clk_disable_unprepare(wdog_data->clk);
+	jlq_wdt_disable(wdt);
+	if (wdog_data == wdt)
+		wdog_data = NULL;
+	clk_disable_unprepare(wdt->clk);
 	platform_set_drvdata(pdev, NULL);
 
 	return 0;
