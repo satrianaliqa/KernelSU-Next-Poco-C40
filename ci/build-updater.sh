@@ -25,8 +25,9 @@ for f in "${required_files[@]}"; do
 	fi
 done
 
-sh -n "${UPDATER_DIR}/customize.sh" "${UPDATER_DIR}/service.sh" \
-	"${UPDATER_DIR}/uninstall.sh" "${UPDATER_DIR}/kernel-auto-update.sh"
+for script in customize.sh service.sh uninstall.sh kernel-auto-update.sh; do
+	sh -n "${UPDATER_DIR}/${script}"
+done
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
