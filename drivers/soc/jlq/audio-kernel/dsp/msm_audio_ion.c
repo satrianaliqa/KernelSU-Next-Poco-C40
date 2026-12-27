@@ -247,6 +247,7 @@ static void *msm_audio_ion_map_kernel(struct dma_buf *dma_buf)
 	if (!addr) {
 		pr_err("%s: kernel mapping of dma_buf failed\n",
 		       __func__);
+		dma_buf_end_cpu_access(dma_buf, DMA_BIDIRECTIONAL);
 		goto exit;
 	}
 

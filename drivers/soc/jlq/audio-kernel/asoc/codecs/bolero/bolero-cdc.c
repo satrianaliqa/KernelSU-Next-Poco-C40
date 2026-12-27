@@ -977,8 +977,7 @@ static int bolero_ssr_enable(struct device *dev, void *data)
 	}
 
 	//dmas setting(bolero if)
-	ssr_bolero_if_base = devm_ioremap(priv->dev,
-						0x340EC000, 0x1000);
+	ssr_bolero_if_base = ioremap(0x340EC000, 0x1000);
 	if (!ssr_bolero_if_base) {
 		dev_err(priv->dev, "%s: ssr bolero ioremap failed\n", __func__);
 		return -ENOMEM;
@@ -993,6 +992,7 @@ static int bolero_ssr_enable(struct device *dev, void *data)
 
 	writel(0xa300a3, ssr_bolero_if_base + FIFO_CLK_EN);
 	pr_info("%s: bolero if base 0x40 0x%x\n",__func__,readl(ssr_bolero_if_base + FIFO_CLK_EN));
+	iounmap(ssr_bolero_if_base);
 
 	if (priv->rsc_clk_cb)
 		priv->rsc_clk_cb(priv->clk_dev, BOLERO_MACRO_EVT_SSR_UP);//swrm->state SWR_MSTR_UP=>SWR_MSTR_SSR_RESET=>SWR_MSTR_SSR,swrm->dev_up
@@ -1003,7 +1003,7 @@ static int bolero_ssr_enable(struct device *dev, void *data)
 				priv->component,
 				BOLERO_MACRO_EVT_CLK_RESET, 0x0);//core/npl clock unprepare->prepare enable
 	}
-	trace_printk("%s: clk count reset\n", __func__);
+	pr_debug("%s: clk count reset\n", __func__);
 	pr_info("%s: clk count reset, 0x610 0x%x, 0x144 0x%x\n", __func__,readl(bolero_top_cfg_base + 0x610),readl(bolero_top_cfg_base + 0x144));
 
 	if (priv->rsc_clk_cb)
@@ -1033,7 +1033,7 @@ static int bolero_ssr_enable(struct device *dev, void *data)
 	/* Add a 100usec sleep to ensure last register write is done */
 	usleep_range(100,110);
 	//bolero_clk_rsc_enable_all_clocks(priv->clk_dev, false);
-	trace_printk("%s: regcache_sync done\n", __func__);
+	pr_debug("%s: regcache_sync done\n", __func__);
 	/* call ssr event for supported macros */
 	for (macro_idx = START_MACRO; macro_idx < MAX_MACRO; macro_idx++) {
 		if (!priv->macro_params[macro_idx].event_handler)
@@ -1042,7 +1042,7 @@ static int bolero_ssr_enable(struct device *dev, void *data)
 			priv->component,
 			BOLERO_MACRO_EVT_SSR_UP, 0x0);
 	}
-	trace_printk("%s: SSR up events processed by all macros\n", __func__);
+	pr_debug("%s: SSR up events processed by all macros\n", __func__);
 	bolero_cdc_notifier_call(priv, BOLERO_WCD_EVT_SSR_UP);//wcd_reset_pin + get_logic_num+ init_reg + intr
 
 	bolero_ssr_en = 1;
@@ -1063,8 +1063,7 @@ static void bolero_ssr_disable(struct device *dev, void *data)
 		return;
 	}
 
-	ssr_bolero_if_base = devm_ioremap(priv->dev,
-						0x340EC000, 0x1000);
+	ssr_bolero_if_base = ioremap(0x340EC000, 0x1000);
 	if (!ssr_bolero_if_base) {
 		dev_err(priv->dev, "%s: ssr bolero ioremap failed\n", __func__);
 		return;
@@ -1072,6 +1071,7 @@ static void bolero_ssr_disable(struct device *dev, void *data)
 
 	writel(0x7ff0000, ssr_bolero_if_base + FIFO_CLK_EN);
 	pr_info("%s: bolero if base 0x40 0x%x\n",__func__,readl(ssr_bolero_if_base + FIFO_CLK_EN));
+	iounmap(ssr_bolero_if_base);
 
 	bolero_cdc_notifier_call(priv, BOLERO_WCD_EVT_PA_OFF_PRE_SSR);//WCD AUX/EAR/HPH PA OFF
 	regcache_cache_only(priv->regmap, true);
@@ -1723,7 +1723,7 @@ int bolero_runtime_resume(struct device *dev)
 		}
 	}
 	priv->core_hw_vote_count++;
-	trace_printk("%s: hw vote count %d\n",
+	pr_debug("%s: hw vote count %d\n",
 		__func__, priv->core_hw_vote_count);
 
 audio_vote:
@@ -1741,7 +1741,7 @@ audio_vote:
 		}
 	}
 	priv->core_audio_vote_count++;
-	trace_printk("%s: audio vote count %d\n",
+	pr_debug("%s: audio vote count %d\n",
 		__func__, priv->core_audio_vote_count);
 done:
 
@@ -1769,7 +1769,7 @@ int bolero_runtime_suspend(struct device *dev)
 		dev_dbg(dev, "%s: Invalid lpass core hw node\n",
 			__func__);
 	}
-	trace_printk("%s: hw vote count %d\n",
+	pr_debug("%s: hw vote count %d\n",
 		__func__, priv->core_hw_vote_count);
 
 	if (priv->lpass_audio_hw_vote != NULL) {
@@ -1782,7 +1782,7 @@ int bolero_runtime_suspend(struct device *dev)
 		dev_dbg(dev, "%s: Invalid lpass audio hw node\n",
 			__func__);
 	}
-	trace_printk("%s: audio vote count %d\n",
+	pr_debug("%s: audio vote count %d\n",
 		__func__, priv->core_audio_vote_count);
 
 	pr_debug("%s: audio vote count %d, 0x144 0x%x, 0x%x\n",

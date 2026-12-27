@@ -116,7 +116,7 @@ static ssize_t ramdump_read(struct file *filep, char __user *buf,
     int log_nums = 3;
 
     if(log_num < log_nums) {
-        pr_crit(MSG_TAG"%s: count:%ul, pos: %ul\n", __func__, count, *ppos);
+        pr_crit(MSG_TAG"%s: count:%zu, pos: %lld\n", __func__, count, *ppos);
         log_num++;
     }
 
@@ -125,6 +125,9 @@ static ssize_t ramdump_read(struct file *filep, char __user *buf,
 
     if(dump_size == 0 || !dump_buff)
         return -1;
+
+    if (*ppos < 0)
+        return -EINVAL;
 
     if (*ppos >= dump_size) {
         rd_dev->status = RAMDUMP_DONE;
@@ -139,7 +142,8 @@ static ssize_t ramdump_read(struct file *filep, char __user *buf,
         cnt = count;
 
     offset = *ppos;
-    copy_to_user(buf, dump_buff + offset, cnt);
+    if (copy_to_user(buf, dump_buff + offset, cnt))
+        return -EFAULT;
     *ppos = cnt + *ppos;
 
     //pr_crit(MSG_TAG"%s: cnt:%ul\n", __func__, cnt);
@@ -161,7 +165,7 @@ void adsp_dump_available(void *dump_buff, size_t dump_size)
     if (IS_ERR_OR_NULL(rd_dev))
         return;
 
-    pr_crit(MSG_TAG"%s: size: 0x%x\n", __func__, dump_size);
+    pr_crit(MSG_TAG"%s: size: 0x%zx\n", __func__, dump_size);
 
     rd_dev->dump_buff = dump_buff;
     rd_dev->dump_size = dump_size;

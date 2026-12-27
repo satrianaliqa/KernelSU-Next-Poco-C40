@@ -247,16 +247,18 @@ void komeda_crtc_handle_event(struct komeda_crtc *kcrtc,
 		drm_crtc_handle_vblank(crtc);
 #if IS_ENABLED(CONFIG_JGKI)
 	/* handles writeback event */
-	if (events & KOMEDA_EVENT_EOW)
-		wb_conn->complete_pipes |= BIT(kcrtc->master->id);
+	if (wb_conn) {
+		if (events & KOMEDA_EVENT_EOW)
+			wb_conn->complete_pipes |= BIT(kcrtc->master->id);
 
-	if (kcrtc->side_by_side &&
-	    (evts->pipes[kcrtc->slave->id] & KOMEDA_EVENT_EOW))
-		wb_conn->complete_pipes |= BIT(kcrtc->slave->id);
+		if (kcrtc->side_by_side &&
+		    (evts->pipes[kcrtc->slave->id] & KOMEDA_EVENT_EOW))
+			wb_conn->complete_pipes |= BIT(kcrtc->slave->id);
 
-	if (wb_conn->expected_pipes == wb_conn->complete_pipes) {
-		wb_conn->complete_pipes = 0;
-		drm_writeback_signal_completion(&wb_conn->base, 0);
+		if (wb_conn->expected_pipes == wb_conn->complete_pipes) {
+			wb_conn->complete_pipes = 0;
+			drm_writeback_signal_completion(&wb_conn->base, 0);
+		}
 	}
 #endif
 	if (events & KOMEDA_EVENT_FLIP) {

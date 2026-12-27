@@ -3749,7 +3749,7 @@ static int rx_swrm_clock(void *handle, bool enable)
 
 	mutex_lock(&rx_priv->swr_clk_lock);
 
-	trace_printk("%s: swrm clock %s\n",
+	pr_debug("%s: swrm clock %s\n",
 			__func__, (enable ? "enable" : "disable"));
 	pr_info("%s: swrm clock %s\n",
 		__func__, (enable ? "enable" : "disable"));
@@ -3817,7 +3817,7 @@ static int rx_swrm_clock(void *handle, bool enable)
 			}
 		}
 	}
-	trace_printk("%s: swrm clock users %d\n",
+	pr_debug("%s: swrm clock users %d\n",
 		__func__, rx_priv->swr_clk_users);
 	dev_dbg(rx_priv->dev, "%s: swrm clock users %d\n",
 		__func__, rx_priv->swr_clk_users);
