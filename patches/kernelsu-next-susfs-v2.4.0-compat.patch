@@ -388,7 +388,7 @@ index 275dde8..ef519a1 100644
  
  	return 0;
 diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
-index f6bd4da..22a991d 100644
+index f6bd4da..d2dfb36 100644
 --- a/kernel/feature/sucompat.c
 +++ b/kernel/feature/sucompat.c
 @@ -22,6 +22,12 @@
@@ -404,11 +404,23 @@ index f6bd4da..22a991d 100644
  
  #include "objsec.h"
  
-@@ -232,6 +238,71 @@ long ksu_handle_execveat_sucompat_user(const char __user **filename_user, int or
+@@ -232,6 +238,83 @@ long ksu_handle_execveat_sucompat_user(const char __user **filename_user, int or
  			true, regs);
  }
  
 +#ifdef CONFIG_KSU_SUSFS
++static inline const char __user *const __user *ksu_extract_user_argv(
++	const struct user_arg_ptr *argv_user)
++{
++	if (!argv_user)
++		return NULL;
++#ifdef CONFIG_COMPAT
++	if (unlikely(argv_user->is_compat))
++		return NULL;
++#endif
++	return argv_user->ptr.native;
++}
++
 +static inline bool is_sucompat_allowed_init_bin(const char *name)
 +{
 +	return strstr(name, "/app_process") || strstr(name, "/adbd") ||
@@ -438,8 +450,8 @@ index f6bd4da..22a991d 100644
 +		pr_info("susfs: escape to root for init executing ksud: %d\n",
 +			current->pid);
 +#endif
-+		pending_root = ksu_sulog_capture_root_execve_kern(
-+			filename->name, NULL, GFP_KERNEL);
++		pending_root = ksu_sulog_capture_root_execve_kern_user_argv(
++			filename->name, ksu_extract_user_argv(argv_user), GFP_KERNEL);
 +		escape_to_root_for_init();
 +		ksu_sulog_emit_pending(pending_root, 0, GFP_KERNEL);
 +		return 0;
@@ -476,7 +488,7 @@ index f6bd4da..22a991d 100644
  int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
  				 void *__never_use_argv, void *__never_use_envp,
  				 int *__never_use_flags)
-@@ -239,32 +310,68 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
+@@ -239,32 +322,71 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
  	struct filename *filename;
  	const char su[] = SU_PATH;
  	static const char ksud_path[] = KSUD_PATH;
@@ -523,7 +535,10 @@ index f6bd4da..22a991d 100644
  	pr_info("do_execveat_common su found\n");
  
 -	pending_root = ksu_sulog_capture_root_execve_kern(filename->name, sucompat_argv, GFP_KERNEL);
-+	pending_root = ksu_sulog_capture_root_execve_kern(filename->name, NULL, GFP_KERNEL);
++	pending_root = ksu_sulog_capture_root_execve_kern_user_argv(
++		filename->name,
++		ksu_extract_user_argv((const struct user_arg_ptr *)__never_use_argv),
++		GFP_KERNEL);
  
 -	memcpy((void *)filename->name, ksud_path, sizeof(ksud_path));
 +	ret = escape_with_root_profile();
@@ -1057,7 +1072,7 @@ index f9f1b75..08797e6 100644
 +
  #endif
 diff --git a/kernel/sulog/event.c b/kernel/sulog/event.c
-index 727de0c..bb3abaa 100644
+index 727de0c..70f858f 100644
 --- a/kernel/sulog/event.c
 +++ b/kernel/sulog/event.c
 @@ -315,7 +315,6 @@ static __u32 ksu_sulog_copy_filename_kern(const char *filename, char *dst, __u32
@@ -1090,6 +1105,85 @@ index 727de0c..bb3abaa 100644
          used += arg_len;
  
          if (used >= dst_len - 1)
+@@ -358,7 +353,8 @@ static __u32 ksu_sulog_flatten_argv_kern(const char *const *argv, char *dst, __u
+ }
+ 
+ static struct ksu_sulog_pending_event *ksu_sulog_capture(__u16 event_type, const void *filename,
+-                                                         const void *argv, gfp_t gfp, bool from_kernel)
++                                                         const void *argv, gfp_t gfp,
++                                                         bool filename_from_kernel, bool argv_from_kernel)
+ {
+     const char __user *filename_user = filename;
+     const char __user *const __user *argv_user = argv;
+@@ -387,7 +383,7 @@ static struct ksu_sulog_pending_event *ksu_sulog_capture(__u16 event_type, const
+ 
+     remaining = KSU_SULOG_MAX_PAYLOAD_LEN - sizeof(*event);
+     filename_buf = (char *)payload + sizeof(*event);
+-    if (from_kernel)
++    if (filename_from_kernel)
+         filename_len = ksu_sulog_copy_filename_kern((const char *)filename_user, filename_buf,
+                             min(remaining, KSU_SULOG_MAX_FILENAME_LEN));
+     else
+@@ -398,7 +394,7 @@ static struct ksu_sulog_pending_event *ksu_sulog_capture(__u16 event_type, const
+ 
+     remaining -= filename_len;
+     argv_buf = filename_buf + filename_len;
+-    if (from_kernel)
++    if (argv_from_kernel)
+         argv_len = ksu_sulog_flatten_argv_kern((const char *const *)argv_user, argv_buf, remaining);
+     else
+         argv_len = ksu_sulog_flatten_argv(argv_user, argv_buf, remaining);
+@@ -432,7 +428,7 @@ static struct ksu_sulog_pending_event *ksu_sulog_capture_grant_root(const struct
+     struct ksu_sulog_pending_event *pending;
+     struct ksu_sulog_event *event;
+ 
+-    pending = ksu_sulog_capture(KSU_SULOG_EVENT_IOCTL_GRANT_ROOT, NULL, NULL, gfp, false);
++    pending = ksu_sulog_capture(KSU_SULOG_EVENT_IOCTL_GRANT_ROOT, NULL, NULL, gfp, false, false);
+     if (!pending)
+         return NULL;
+ 
+@@ -463,19 +459,25 @@ static void ksu_sulog_free_pending(struct ksu_sulog_pending_event *pending)
+ struct ksu_sulog_pending_event *ksu_sulog_capture_root_execve(const char __user *filename_user,
+                                                               const char __user *const __user *argv_user, gfp_t gfp)
+ {
+-    return ksu_sulog_capture(KSU_SULOG_EVENT_ROOT_EXECVE, filename_user, argv_user, gfp, false);
++    return ksu_sulog_capture(KSU_SULOG_EVENT_ROOT_EXECVE, filename_user, argv_user, gfp, false, false);
+ }
+ 
+ struct ksu_sulog_pending_event *ksu_sulog_capture_sucompat(const char __user *filename_user,
+                                                            const char __user *const __user *argv_user, gfp_t gfp)
+ {
+-    return ksu_sulog_capture(KSU_SULOG_EVENT_SUCOMPAT, filename_user, argv_user, gfp, false);
++    return ksu_sulog_capture(KSU_SULOG_EVENT_SUCOMPAT, filename_user, argv_user, gfp, false, false);
+ }
+ 
+ struct ksu_sulog_pending_event *ksu_sulog_capture_root_execve_kern(const char *filename,
+                                                                    const char *const *argv, gfp_t gfp)
+ {
+-    return ksu_sulog_capture(KSU_SULOG_EVENT_ROOT_EXECVE, filename, argv, gfp, true);
++    return ksu_sulog_capture(KSU_SULOG_EVENT_ROOT_EXECVE, filename, argv, gfp, true, true);
++}
++
++struct ksu_sulog_pending_event *ksu_sulog_capture_root_execve_kern_user_argv(
++    const char *filename, const char __user *const __user *argv_user, gfp_t gfp)
++{
++    return ksu_sulog_capture(KSU_SULOG_EVENT_ROOT_EXECVE, filename, argv_user, gfp, true, false);
+ }
+ 
+ void ksu_sulog_emit_pending(struct ksu_sulog_pending_event *pending, int retval, gfp_t gfp)
+diff --git a/kernel/sulog/event.h b/kernel/sulog/event.h
+index 1d8e338..a94c8e3 100644
+--- a/kernel/sulog/event.h
++++ b/kernel/sulog/event.h
+@@ -24,6 +24,8 @@ struct ksu_sulog_pending_event *ksu_sulog_capture_sucompat(const char __user *fi
+                                                            const char __user *const __user *argv_user, gfp_t gfp);
+ struct ksu_sulog_pending_event *ksu_sulog_capture_root_execve_kern(const char *filename,
+                                                                    const char *const *argv, gfp_t gfp);
++struct ksu_sulog_pending_event *ksu_sulog_capture_root_execve_kern_user_argv(
++    const char *filename, const char __user *const __user *argv_user, gfp_t gfp);
+ void ksu_sulog_emit_pending(struct ksu_sulog_pending_event *pending, int retval, gfp_t gfp);
+ int ksu_sulog_emit_grant_root(int retval, __u32 uid, __u32 euid, gfp_t gfp);
+ 
 diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
 index 5f9cd7c..b3dd3ed 100644
 --- a/kernel/supercall/dispatch.c
