@@ -3410,10 +3410,10 @@ static s32 sh_fg_probe(struct i2c_client *client, const struct i2c_device_id *id
 	u32 *regs;
 
 	sm = devm_kzalloc(&client->dev, sizeof(struct sh_fg_chip), GFP_KERNEL);
-
-	dev_info(sm->dev, "sh fuel gauge probe in\n");
 	if (!sm)
 		return -ENOMEM;
+
+	dev_info(&client->dev, "sh fuel gauge probe in\n");
 
 	sm->dev = &client->dev;
 	sm->client = client;
@@ -3453,7 +3453,7 @@ static s32 sh_fg_probe(struct i2c_client *client, const struct i2c_device_id *id
 	i2c_set_clientdata(client, sm);
 
 	//set i2c timeout 2s, default 250ms;
-	client->adapter->timeout = 2000;
+	client->adapter->timeout = msecs_to_jiffies(2000);
 
 	mutex_init(&sm->i2c_rw_lock);
 	mutex_init(&sm->data_lock);
@@ -3518,17 +3518,26 @@ static s32 sh_fg_remove(struct i2c_client *client)
 {
 	struct sh_fg_chip *sm = i2c_get_clientdata(client);
 
-	cancel_delayed_work_sync(&sm->monitor_work);
+	sysfs_remove_group(&sm->dev->kobj, &fg_attr_group);
+	debugfs_remove_recursive(sm->debug_root);
+
 	cancel_delayed_work_sync(&sm->fg_init_work);
+	cancel_delayed_work_sync(&sm->monitor_work);
 
 	fg_psy_unregister(sm);
 
+	if (sm->i2c_bus_base) {
+		iounmap(sm->i2c_bus_base);
+		sm->i2c_bus_base = NULL;
+	}
+	if (sm->i2c_pinctl_base) {
+		iounmap(sm->i2c_pinctl_base);
+		sm->i2c_pinctl_base = NULL;
+	}
+
+	mutex_destroy(&sm->cali_lock);
 	mutex_destroy(&sm->data_lock);
 	mutex_destroy(&sm->i2c_rw_lock);
-
-	debugfs_remove_recursive(sm->debug_root);
-
-	sysfs_remove_group(&sm->dev->kobj, &fg_attr_group);
 
 	return 0;
 }
