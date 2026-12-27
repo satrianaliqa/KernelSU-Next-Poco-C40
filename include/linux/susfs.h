@@ -6,6 +6,7 @@
 #include <linux/utsname.h>
 #include <linux/hashtable.h>
 #include <linux/path.h>
+#include <linux/jump_label.h>
 #include <linux/susfs_def.h>
 #include <linux/statfs.h>
 
@@ -199,6 +200,9 @@ struct st_susfs_version {
 /***********************/
 /* sus_path */
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+extern struct static_key_false susfs_has_sus_path;
+bool susfs_is_inode_sus_path(struct inode *inode);
+bool susfs_is_ino_sus_path(struct super_block *sb, unsigned long ino);
 void susfs_add_sus_path(void __user **user_info);
 void susfs_add_sus_path_loop(void __user **user_info);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
@@ -210,6 +214,8 @@ void susfs_set_hide_sus_mnts_for_non_su_procs(void __user **user_info);
 
 /* sus_kstat */
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+extern struct static_key_false susfs_has_sus_kstat;
+u64 susfs_sus_kstat_spoof_d_ino(struct super_block *sb, u64 ino);
 void susfs_add_sus_kstat(void __user **user_info);
 void susfs_update_sus_kstat(void __user **user_info);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT

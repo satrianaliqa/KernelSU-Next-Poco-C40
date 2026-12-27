@@ -77,6 +77,7 @@ static void susfs_restore_creds(const struct cred *orig_cred) {
 
 /* sus_path */
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+DEFINE_STATIC_KEY_FALSE(susfs_has_sus_path);
 DEFINE_STATIC_SRCU(susfs_srcu_sus_path_loop);
 static DEFINE_MUTEX(susfs_mutex_lock_sus_path);
 static LIST_HEAD(LH_SUS_PATH_LOOP);
@@ -128,6 +129,8 @@ void susfs_add_sus_path(void __user **user_info) {
 	info.err = 0;
 out_path_put_path:
 	path_put(&path);
+	if (!info.err && !static_key_enabled(&susfs_has_sus_path))
+		static_branch_enable(&susfs_has_sus_path);
 out_copy_to_user:
 	if (copy_to_user(&((struct st_susfs_sus_path __user*)*user_info)->err, &info.err, sizeof(info.err))) {
 		info.err = -EFAULT;
@@ -162,6 +165,8 @@ void susfs_add_sus_path_loop(void __user **user_info) {
 	mutex_lock(&susfs_mutex_lock_sus_path);
 	list_add_tail_rcu(&new_list->list, &LH_SUS_PATH_LOOP);
 	mutex_unlock(&susfs_mutex_lock_sus_path);
+	if (!static_key_enabled(&susfs_has_sus_path))
+		static_branch_enable(&susfs_has_sus_path);
 	SUSFS_LOGI("target_pathname: '%s', is successfully added to LH_SUS_PATH_LOOP\n", new_list->target_pathname);
 	info.err = 0;
 out_copy_to_user:
@@ -308,6 +313,7 @@ out_copy_to_user:
 
 /* sus_kstat */
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+DEFINE_STATIC_KEY_FALSE(susfs_has_sus_kstat);
 static DEFINE_MUTEX(susfs_mutex_lock_sus_kstat);
 static DEFINE_HASHTABLE(SUS_KSTAT_HLIST, 14);
 
@@ -462,6 +468,8 @@ void susfs_add_sus_kstat(void __user **user_info) {
 #endif
 	hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, new_entry->target_ino);
 	mutex_unlock(&susfs_mutex_lock_sus_kstat);
+	if (!static_key_enabled(&susfs_has_sus_kstat))
+		static_branch_enable(&susfs_has_sus_kstat);
 	if (dup_entry) {
 		synchronize_rcu();
 		kfree(dup_entry);
@@ -741,6 +749,26 @@ bool susfs_sus_kstat_spoof_proc_fd_seq_show(int *out_target_mnt_id, unsigned lon
 	}
 	rcu_read_unlock();
 	return false;
+}
+
+u64 susfs_sus_kstat_spoof_d_ino(struct super_block *sb, u64 ino) {
+	struct st_susfs_sus_kstat_hlist *entry = NULL;
+
+	if (!sb)
+		return ino;
+
+	rcu_read_lock();
+	hash_for_each_possible_rcu(SUS_KSTAT_HLIST, entry, node, (unsigned long)ino) {
+		if (entry->target_ino == (unsigned long)ino &&
+		    entry->target_dev == sb->s_dev &&
+		    (entry->info.flags & KSTAT_SPOOF_INO)) {
+			u64 spoofed = entry->info.spoofed_ino;
+			rcu_read_unlock();
+			return spoofed;
+		}
+	}
+	rcu_read_unlock();
+	return ino;
 }
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
