@@ -115,8 +115,6 @@ struct nanohub_data {
 	atomic_t notify_cnt;
 	wait_queue_head_t wakeup_wait;
 	wait_queue_head_t notify_wait;
-	unsigned long wakeup_flags;
-	unsigned long notify_flags;
 
 	uint32_t interrupts[8];
 	uint32_t load_addr;
