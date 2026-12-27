@@ -41,7 +41,7 @@
 #if IS_ADC_HIGHFREQ
 #define GAUGE_REFRESH_SPAN          1
 #else
-#define GAUGE_REFRESH_SPAN          5
+#define GAUGE_REFRESH_SPAN          10
 #endif
 #define GAUGE_LOG_MIN_TIMESPAN      20
 #define HOST_DELAY                  msleep

@@ -340,6 +340,10 @@ static ssize_t power_supply_store_property(struct device *dev,
 
 	value.intval = ret;
 
+	if (!psy->desc->property_is_writeable ||
+	    psy->desc->property_is_writeable(psy, psp) <= 0)
+		return -EACCES;
+
 	ret = power_supply_set_property(psy, psp, &value);
 	if (ret < 0)
 		return ret;
