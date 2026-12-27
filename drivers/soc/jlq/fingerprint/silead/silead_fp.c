@@ -228,6 +228,7 @@ static int pid;
 #endif /* BSP_SIL_NETLINK */
 
 #ifdef PROC_NODE
+static DEFINE_MUTEX(silfp_proc_lock);
 static char vendor_name[PROC_VND_ID_LEN];
 #endif /* PROC_NODE */
 
@@ -708,7 +709,9 @@ static int silfp_keyevent(struct silfp_data	*fp_dev, struct fp_dev_key_t *pkey)
 #ifdef PROC_NODE
 static int silfp_proc_show(struct seq_file *m, void *v)
 {
+    mutex_lock(&silfp_proc_lock);
     seq_printf(m, "%s\n", vendor_name);
+    mutex_unlock(&silfp_proc_lock);
     return 0;
 }
 
@@ -1216,12 +1219,17 @@ silfp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
     case SIFP_IOC_PROC_NODE:
 #ifdef PROC_NODE
         if (arg) {
-            if (copy_from_user(vendor_name, (void __user *)arg, PROC_VND_ID_LEN)) {
+            char tmp_vendor[PROC_VND_ID_LEN];
+
+            if (copy_from_user(tmp_vendor, (void __user *)arg, PROC_VND_ID_LEN)) {
                 LOG_MSG_DEBUG(ERR_LOG, "[SIFP_IOC_PROC_NODE] copy_from fail\n");
                 retval = -EFAULT;
                 break;
             }
-            vendor_name[PROC_VND_ID_LEN - 1] = '\0';
+            tmp_vendor[PROC_VND_ID_LEN - 1] = '\0';
+            mutex_lock(&silfp_proc_lock);
+            memcpy(vendor_name, tmp_vendor, PROC_VND_ID_LEN);
+            mutex_unlock(&silfp_proc_lock);
             retval = silfp_proc_create_node(fp_dev);
         }
 #endif /* PROC_NODE */
