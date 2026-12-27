@@ -124,6 +124,7 @@ enum icnss_driver_state {
 	ICNSS_DEL_SERVER,
 	ICNSS_COLD_BOOT_CAL,
 	ICNSS_QMI_DMS_CONNECTED,
+	ICNSS_REMOVING,
 };
 
 struct ce_irq_list {
@@ -387,6 +388,7 @@ struct icnss_priv {
 	struct work_struct soc_wake_msg_work;
 	struct delayed_work probe_retry_work;
 	int probe_retry_cnt;
+	int probe_io_retry_cnt;
 	struct workqueue_struct *event_wq;
 	struct workqueue_struct *soc_wake_wq;
 	phys_addr_t msa_pa;
