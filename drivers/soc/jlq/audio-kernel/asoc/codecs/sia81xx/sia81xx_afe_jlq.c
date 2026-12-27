@@ -11,7 +11,7 @@
  * GNU General Public License for more details.
  */
 
-#define DEBUG
+/* #define DEBUG */
 #define LOG_FLAG	"sia81xx_afe_jlq"
 
 #include <linux/slab.h>
@@ -275,6 +275,8 @@ static int32_t sia81xx_afe_callback(
 			atomic_set(&afe->state, 0);
 			afe->apr = NULL;
 		}
+		wake_up(&afe->wait);
+		return 0;
 	}
 
 	pr_debug("[ debug][%s] %s: opcode:0x%x, payload size:%d\n",
@@ -410,6 +412,7 @@ static int sia81xx_apr_send(
 	if (!(wait_event_timeout(afe->wait,
 				 (atomic_read(&afe->state) == 0),
 				 msecs_to_jiffies(TIMEOUT_MS)))) {
+		atomic_set(&afe->state, 0);
 		ret = -ENOTBLK;
 		goto err;
 	}
@@ -417,6 +420,8 @@ static int sia81xx_apr_send(
 	return ret;
 
 err:
+	if (ret != -EBUSY)
+		atomic_set(&afe->state, 0);
 	pr_err("[  err][%s] %s: error ret = %d \r\n", 
 		LOG_FLAG, __func__, ret);
 	return ret;
@@ -444,6 +449,10 @@ static int check_cal_block(
 	SIA81XX_AFE *afe)
 {
 	int ret = 0;
+
+#ifdef CAL_BLOCK_MAP_DISABLE
+	return 0;
+#endif
 	
 #if (LINUX_VERSION_CODE > KERNEL_VERSION(4,11,12))
 	if (0 == afe->cal_block.fd) { 
@@ -803,6 +812,7 @@ int sia81xx_afe_send(
 		goto err;
 	}
 
+#ifndef CAL_BLOCK_MAP_DISABLE
 	/* is the pa size has a capacity of holding the param */
 	if (param_size > 
 		(afe->cal_block.pa_size- sizeof(afe_cmd_sia81xx_param_payload))) {
@@ -811,6 +821,7 @@ int sia81xx_afe_send(
 		ret = -EINVAL;
 		goto err;
 	}
+#endif
 
 #ifndef CAL_BLOCK_MAP_DISABLE
 	/* write param to out-of-band payload */
@@ -886,7 +897,11 @@ int sia81xx_afe_send(
 		vdd_param_set.cmd.opt = OPT_SET_CAL_VAL;
 		vdd_param_set.cmd.param_id = param_id;
 		vdd_param_set.cmd.payload_size = param_size;
-		memcpy((void *)&vdd_param_set.cmd.vdd_param[0],(void *)buf,param_size);
+		if (param_size > sizeof(vdd_param_set.cmd.vdd_param)) {
+			ret = -EINVAL;
+			goto err;
+		}
+		memcpy((void *)&vdd_param_set.cmd.vdd_param[0], (void *)buf, param_size);
 
 		/* send the cmd to dsp through apr, and wait dsp returned msg */
 		ret = sia81xx_apr_send(afe, &vdd_param_set);
@@ -908,7 +923,11 @@ int sia81xx_afe_send(
 		pa_alg_en_cmd_set.hdr.token = 0;
 		pa_alg_en_cmd_set.hdr.opcode = FACTORY_ALG_BYPASS_SET;
 
-		memcpy((void *)&pa_alg_en_cmd_set.alg_bypass_set,(void *)buf,param_size);
+		if (param_size > sizeof(pa_alg_en_cmd_set.alg_bypass_set)) {
+			ret = -EINVAL;
+			goto err;
+		}
+		memcpy((void *)&pa_alg_en_cmd_set.alg_bypass_set, (void *)buf, param_size);
 		/* send the cmd to dsp through apr, and wait dsp returned msg */
 		ret = sia81xx_apr_send(afe, &pa_alg_en_cmd_set);
 		if(0 > ret) {
@@ -1078,6 +1097,10 @@ int sia81xx_afe_read(
 	}
 
 	/* read data from dsp returned, and copy this to the user buf */
+	if (param_size > sizeof(alg_bypass_status)) {
+		ret = -EINVAL;
+		goto err;
+	}
 	memcpy(buf, (void *)(&alg_bypass_status), param_size);
 #endif
 

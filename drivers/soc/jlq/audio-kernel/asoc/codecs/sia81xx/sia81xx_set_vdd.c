@@ -12,7 +12,7 @@
  */
 
 
-#define DEBUG
+/* #define DEBUG */
 #define LOG_FLAG	"sia81xx_set_vdd"
 
 
@@ -89,44 +89,22 @@ static struct sia81xx_set_vdd_info info_table[MAX_SET_VDD_INFO_NUM];
 
 static uint32_t sia81xx_read_cur_battery_voltage(void)
 {
-		union power_supply_propval val;
-		struct power_supply *psy = power_supply_get_by_name("jcmbattery");
-		uint32_t vdd_val;
-	
-		if(NULL == psy) {
-			vdd_val = VDD_DEFAULT_VAL;
-			goto end;
-		}
-		
+	union power_supply_propval val;
+	struct power_supply *psy = power_supply_get_by_name("jcmbattery");
+	uint32_t vdd_val = VDD_DEFAULT_VAL;
+
+	if (NULL == psy)
+		return vdd_val;
+
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4,1,0))
-		if(NULL == psy->desc->get_property) {
-			vdd_val = VDD_DEFAULT_VAL;
-			goto end;
-		}
-	
-		if(0 != psy->desc->get_property(
-					psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val)) {
-			vdd_val = VDD_DEFAULT_VAL;
-			goto end;
-		}
-#else 
-		if(NULL == psy->get_property) {
-			vdd_val = VDD_DEFAULT_VAL;
-			goto end;
-		}
-	
-		if(0 != psy->get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val)) {
-			vdd_val = VDD_DEFAULT_VAL;
-			goto end;
-		}
-#endif
-	
+	if (0 == power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val))
 		vdd_val = val.intval;
-
-end :
-	//pr_debug("[debug][%s] %s: current voltage = %u \r\n",
-		//LOG_FLAG, __func__, (unsigned int)vdd_val);
-
+#else
+	if (psy->get_property &&
+	    0 == psy->get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val))
+		vdd_val = val.intval;
+#endif
+	power_supply_put(psy);
 	return vdd_val;
 }
 
@@ -389,27 +367,24 @@ static int sia81xx_auto_set_timer_task_callback(
 		return 0;	
 
 	vol = sia81xx_get_battery_voltage(info, AUTO_SET_FIRST_SET_SAMPLES);
-	if (vol > info->pre_vdd) {
-		if (1 == SIA81XX_AUTO_PVDD_EN_GET(info->is_enable)) {
-			sia81xx_regmap_set_pvdd_limit(info->regmap, info->chip_type, vol);
-			msleep(1);
-		}
+	if (abs((int)vol - (int)info->pre_vdd) >= 50000) {
+		if (vol > info->pre_vdd) {
+			if (1 == SIA81XX_AUTO_PVDD_EN_GET(info->is_enable)) {
+				sia81xx_regmap_set_pvdd_limit(info->regmap, info->chip_type, vol);
+				msleep(1);
+			}
 
-		if (1 == SIA81XX_AUTO_VDD_EN_GET(info->is_enable)) {
-			send_set_vdd_msg(info, vol, info->channel_num);
-		}
+			if (1 == SIA81XX_AUTO_VDD_EN_GET(info->is_enable))
+				send_set_vdd_msg(info, vol, info->channel_num);
+		} else {
+			if (1 == SIA81XX_AUTO_VDD_EN_GET(info->is_enable))
+				send_set_vdd_msg(info, vol, info->channel_num);
 
-		info->pre_vdd = vol;
-	} else if (vol < info->pre_vdd) {
-		if (1 == SIA81XX_AUTO_VDD_EN_GET(info->is_enable)) {
-			send_set_vdd_msg(info, vol, info->channel_num);
+			if (1 == SIA81XX_AUTO_PVDD_EN_GET(info->is_enable)) {
+				msleep(6);	// depends on the algorithm action time
+				sia81xx_regmap_set_pvdd_limit(info->regmap, info->chip_type, vol);
+			}
 		}
-		
-		if (1 == SIA81XX_AUTO_PVDD_EN_GET(info->is_enable)) {
-			msleep(6);	// depends on the algorithm action time
-			sia81xx_regmap_set_pvdd_limit(info->regmap, info->chip_type, vol);
-		}
-
 		info->pre_vdd = vol;
 	}
 

@@ -11,7 +11,7 @@
  * GNU General Public License for more details.
  */
 
-#define DEBUG
+/* #define DEBUG */
 #define LOG_FLAG	"sia81xx_timer_task"
 
 #include <linux/delay.h>
@@ -353,22 +353,21 @@ int sia81xx_timer_task_stop(
 	}
 
 	atomic_set(&timer->task_state, SIA81XX_TASK_DISABLE);
+	timer->task = NULL;
+	mutex_unlock(&timer->task_mutex);
 
 	i = 0;
-	while (timer->cur_run_cnt != 0) {
+	while (READ_ONCE(timer->cur_run_cnt) != 0) {
 		i++;
 		msleep(1);
 
 		if (i > 6*TIMER_TASK_CYCLE_TIME_MS)
 			break;
 	}
-	timer->task = NULL;
 
-	if ((i > 6*TIMER_TASK_CYCLE_TIME_MS) && (timer->cur_run_cnt != 0))
+	if ((i > 6*TIMER_TASK_CYCLE_TIME_MS) && (READ_ONCE(timer->cur_run_cnt) != 0))
 		pr_debug("[ debug][%s] %s: out,cur_run_cnt %u, i= %d \r\n",
-				LOG_FLAG, __func__, timer->cur_run_cnt, i);
-
-	mutex_unlock(&timer->task_mutex);
+				LOG_FLAG, __func__, READ_ONCE(timer->cur_run_cnt), i);
 
 	return 0;
 }
