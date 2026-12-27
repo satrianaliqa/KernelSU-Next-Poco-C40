@@ -76,8 +76,14 @@ is_daemon_pid_alive() {
     tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "kernel-auto-update"
 }
 
+cleanup_pid() {
+    if [ "$(read_file "$PID_FILE")" = "$$" ]; then
+        rm -f "$PID_FILE"
+    fi
+}
+
 read_file() {
-    [ -f "$1" ] && cat "$1" 2>/dev/null | tr -d '\r\n'
+    [ -f "$1" ] && tr -d '\r\n' < "$1" 2>/dev/null
 }
 
 write_file() {
@@ -597,7 +603,9 @@ run_daemon() {
         log "[DAEMON] PID lama ($old_pid) stale/dipakai proses lain; mengambil alih."
     fi
     write_file "$PID_FILE" "$$"
-    trap 'if [ "$(read_file "$PID_FILE")" = "$$" ]; then rm -f "$PID_FILE"; fi' EXIT INT TERM
+    trap 'cleanup_pid' EXIT
+    trap 'cleanup_pid; exit 130' INT
+    trap 'cleanup_pid; exit 143' TERM
 
     log "[DAEMON] Dimulai (PID $$)"
 

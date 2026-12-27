@@ -1,4 +1,6 @@
 #!/system/bin/sh
+# shellcheck shell=sh
+# shellcheck disable=SC2154
 # Set permission executable untuk script modul POCO C40 Smart Kernel Auto-Updater
 DEV="$(getprop ro.product.device 2>/dev/null)"
 case "$DEV" in
