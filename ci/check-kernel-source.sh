@@ -33,6 +33,12 @@ if ! grep -rq 'CONFIG_KSU_SUSFS' "${KSU_DIR}/kernel/"; then
 	exit 1
 fi
 
+PATCH_FILE="${ROOT_DIR}/patches/kernelsu-next-susfs-v2.4.0-compat.patch"
+if [[ ! -s "${PATCH_FILE}" ]] || ! git -C "${KSU_DIR}" apply --reverse --check "${PATCH_FILE}"; then
+	echo "KernelSU-Next SUSFS v2.4.0 compat patch is not cleanly applied." >&2
+	exit 1
+fi
+
 required_hooks=(
 	"kernel/reboot.c:ksu_handle_sys_reboot"
 	"fs/exec.c:ksu_handle_execveat"
