@@ -580,13 +580,14 @@ extern void ksu_handle_sys_read(unsigned int fd);
 
 ssize_t ksys_read(unsigned int fd, char __user *buf, size_t count)
 {
-	struct fd f = fdget_pos(fd);
+	struct fd f;
 	ssize_t ret = -EBADF;
 
 #ifdef CONFIG_KSU
 	if (unlikely(ksu_init_rc_hook))
 		ksu_handle_sys_read(fd);
 #endif
+	f = fdget_pos(fd);
 	if (f.file) {
 		loff_t pos, *ppos = file_ppos(f.file);
 		if (ppos) {
