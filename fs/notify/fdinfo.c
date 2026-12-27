@@ -26,6 +26,7 @@
 #if defined(CONFIG_INOTIFY_USER) || defined(CONFIG_FANOTIFY)
 
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+#include "../fuse/fuse_i.h"
 extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
 extern void susfs_sus_kstat_spoof_inotify_fdinfo(unsigned long *out_target_ino, dev_t *out_target_dev);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
@@ -104,13 +105,24 @@ static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
 		if (susfs_is_current_app_uid()) {
 			bool is_fuse = false;
 			if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
-				unsigned long ino = inode->i_ino;
+				unsigned long orig_ino = inode->i_ino;
 				dev_t dev = inode->i_sb->s_dev;
+				unsigned long ino;
+
+				if (is_fuse) {
+					struct fuse_inode *fi = get_fuse_inode(inode);
+
+					if (fi) {
+						orig_ino = fi->inode.i_ino;
+						dev = fi->inode.i_sb->s_dev;
+					}
+				}
+				ino = orig_ino;
 				susfs_sus_kstat_spoof_inotify_fdinfo(&ino, &dev);
 				seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",
 						inode_mark->wd, ino, dev,
 						inotify_mark_user_mask(mark));
-				show_mark_fhandle(m, inode, ino != inode->i_ino, (u32)ino);
+				show_mark_fhandle(m, inode, ino != orig_ino, (u32)ino);
 				seq_putc(m, '\n');
 				iput(inode);
 				return;

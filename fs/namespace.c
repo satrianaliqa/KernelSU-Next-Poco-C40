@@ -3138,7 +3138,13 @@ int finish_automount(struct vfsmount *m, struct path *path)
 		goto fail;
 	}
 
-	err = do_add_mount(mnt, path, path->mnt->mnt_flags | MNT_SHRINKABLE);
+	err = do_add_mount(mnt, path,
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+			   (path->mnt->mnt_flags & ~VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT) | MNT_SHRINKABLE
+#else
+			   path->mnt->mnt_flags | MNT_SHRINKABLE
+#endif
+			   );
 	if (!err)
 		return 0;
 fail:

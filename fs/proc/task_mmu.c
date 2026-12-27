@@ -971,6 +971,8 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
 	struct mem_size_stats mss;
 	struct mm_struct *mm;
 	struct vm_area_struct *vma;
+	unsigned long first_vma_start = 0;
+	bool have_first_vma = false;
 	unsigned long last_vma_end = 0;
 	int ret = 0;
 
@@ -997,11 +999,15 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
 		if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
 			continue;
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
+		if (!have_first_vma) {
+			first_vma_start = vma->vm_start;
+			have_first_vma = true;
+		}
 		smap_gather_stats(vma, &mss);
 		last_vma_end = vma->vm_end;
 	}
 
-	show_vma_header_prefix(m, priv->mm->mmap ? priv->mm->mmap->vm_start : 0,
+	show_vma_header_prefix(m, first_vma_start,
 			       last_vma_end, 0, 0, 0, 0);
 	seq_pad(m, ' ');
 	seq_puts(m, "[rollup]\n");

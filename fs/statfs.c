@@ -91,6 +91,7 @@ int calculate_f_flags_wrapper(struct vfsmount *mnt)
 
 static int susfs_statfs_by_dentry(struct dentry *dentry, struct vfsmount *mnt, struct kstatfs *buf, bool *is_fuse)
 {
+	struct inode *inode = d_backing_inode(dentry);
 	int retval;
 
 	if (!dentry->d_sb->s_op->statfs)
@@ -100,7 +101,7 @@ static int susfs_statfs_by_dentry(struct dentry *dentry, struct vfsmount *mnt, s
 	retval = security_sb_statfs(dentry);
 	if (retval)
 		return retval;
-	if (!susfs_sus_kstat_spoof_vfs_statfs(d_backing_inode(dentry), buf, is_fuse)) {
+	if (inode && !susfs_sus_kstat_spoof_vfs_statfs(inode, buf, is_fuse)) {
 		if (buf->f_frsize == 0)
 			buf->f_frsize = buf->f_bsize;
 		return retval;
@@ -148,6 +149,12 @@ int vfs_statfs(const struct path *path, struct kstatfs *buf)
 	if (likely(susfs_is_current_proc_umounted())) {
 		struct vfsmount *no_sus_vfsmnt = NULL;
 		no_sus_vfsmnt = susfs_get_non_sus_vfsmnt_from_vfsmnt(path->mnt);
+		if (!no_sus_vfsmnt) {
+			error = statfs_by_dentry(path->dentry, buf);
+			if (!error)
+				buf->f_flags = calculate_f_flags(path->mnt);
+			return error;
+		}
 		if (path->mnt == no_sus_vfsmnt) {
 			dput(no_sus_vfsmnt->mnt_root);
 			mntput(no_sus_vfsmnt);
