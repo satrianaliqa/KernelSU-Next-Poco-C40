@@ -263,8 +263,8 @@ static void jlq_dwc2_otg_start_periphrals(struct jlq_otg *jlq_otg, int on)
 
 	if (on) {
 		dwc2_core_init(hsotg, false);
-		dwc2_enable_global_interrupts(hsotg);
 		usb_gadget_vbus_connect(otg->gadget);
+		dwc2_enable_global_interrupts(hsotg);
 	} else {
 		dwc2_disable_global_interrupts(hsotg);
 		usb_gadget_vbus_disconnect(otg->gadget);
@@ -378,6 +378,7 @@ static int jlq_dwc2_otg_typec_partner_register(struct jlq_otg *jlq_otg, bool hos
 			&jlq_otg->typec_partner_desc);
 		if (IS_ERR(jlq_otg->typec_partner)) {
 			ret = PTR_ERR(jlq_otg->typec_partner);
+			jlq_otg->typec_partner = NULL;
 			dev_err(jlq_otg->phy.dev, "register typec_partner failed ret=%d\n", ret);
 			goto unlock;
 		}
@@ -416,10 +417,14 @@ static int jlq_dwc2_otg_phy_init(struct usb_phy *phy)
 	if (jlq_otg->reset_gpio > 0)
 		gpio_direction_output(jlq_otg->reset_gpio, 1);
 
-	if (jlq_otg->pwr_usb_rst > 0) {
+	if (jlq_otg->pwr_usb_rst) {
+		int timeout = 10000;
+
 		writel(USB_RSTCTL, jlq_otg->pwr_usb_rst);
-		while ((readl(jlq_otg->pwr_usb_rst) & 0x2) != 0)
-			;
+		while ((readl(jlq_otg->pwr_usb_rst) & 0x2) != 0 && --timeout)
+			udelay(1);
+		if (!timeout)
+			dev_warn(phy->dev, "pwr_usb_rst deassert timeout\n");
 	}
 
 	/* Disable Suspend */
@@ -488,7 +493,8 @@ static int jlq_dwc2_otg_phy_init(struct usb_phy *phy)
 				jlq_dwc2_otg_typec_partner_register(jlq_otg, true);
 			jlq_otg->state = USB_STATE_IDLE;
 		}
-		queue_delayed_work(jlq_otg->sm_usb_wq, &jlq_otg->sm_work, 1000);
+		queue_delayed_work(jlq_otg->sm_usb_wq, &jlq_otg->sm_work,
+				   msecs_to_jiffies(1000));
 		jlq_otg->init_sync = 0;
 	} else
 		jlq_dwc2_otg_set_suspend(jlq_otg, 1);
@@ -597,7 +603,7 @@ static void jlq_dwc2_otg_phy_sm_work(struct work_struct *w)
 		} else {
 			dev_dbg(jlq_otg->phy.dev, "try again init: %x set_host: %x vol: %x\n",
 				jlq_otg->init_flag, jlq_otg->set_host_flag, jlq_otg->vol_en_flag);
-			delay = 100;
+			delay = msecs_to_jiffies(100);
 			work = 1;
 		}
 		if (jlq_otg->vbus_active || jlq_otg->id_active) {
@@ -617,9 +623,10 @@ static void jlq_dwc2_otg_phy_sm_work(struct work_struct *w)
 				jlq_dwc2_otg_phy_enable_power(jlq_otg, true);
 			jlq_dwc2_otg_vbus_indicator(jlq_otg, 1);
 			jlq_dwc2_otg_start_periphrals(jlq_otg, 1);
-			pm_qos_add_request(&jlq_otg->pm_qos, PM_QOS_CPU_DMA_LATENCY, 0);
-		}
-		if (jlq_otg->id_active) {
+			if (!pm_qos_request_active(&jlq_otg->pm_qos))
+				pm_qos_add_request(&jlq_otg->pm_qos,
+						   PM_QOS_CPU_DMA_LATENCY, 0);
+		} else if (jlq_otg->id_active) {
 			jlq_dwc2_otg_set_suspend(jlq_otg, 0);
 			jlq_dwc2_otg_set_non_driving(jlq_otg, 0);
 			jlq_dwc2_otg_vbus_indicator(jlq_otg, 0);
@@ -627,7 +634,9 @@ static void jlq_dwc2_otg_phy_sm_work(struct work_struct *w)
 			if (!jlq_otg->vol_en_flag)
 				jlq_dwc2_otg_phy_enable_power(jlq_otg, true);
 			jlq_dwc2_otg_start_host(jlq_otg, 1);
-			pm_qos_add_request(&jlq_otg->pm_qos, PM_QOS_CPU_DMA_LATENCY, 0);
+			if (!pm_qos_request_active(&jlq_otg->pm_qos))
+				pm_qos_add_request(&jlq_otg->pm_qos,
+						   PM_QOS_CPU_DMA_LATENCY, 0);
 		}
 		break;
 	case USB_STATE_PERIPHERAL:
@@ -636,7 +645,8 @@ static void jlq_dwc2_otg_phy_sm_work(struct work_struct *w)
 		if (!jlq_otg->vbus_active) {
 			jlq_dwc2_otg_vbus_indicator(jlq_otg, 0);
 			jlq_dwc2_otg_start_periphrals(jlq_otg, 0);
-			pm_qos_remove_request(&jlq_otg->pm_qos);
+			if (pm_qos_request_active(&jlq_otg->pm_qos))
+				pm_qos_remove_request(&jlq_otg->pm_qos);
 			jlq_otg->state = USB_STATE_UNDEFINED;
 			work = 1;
 		}
@@ -645,7 +655,8 @@ static void jlq_dwc2_otg_phy_sm_work(struct work_struct *w)
 		dev_dbg(jlq_otg->phy.dev, "USB_STATE_HOST: id active: %x\n", jlq_otg->id_active);
 		if (!jlq_otg->id_active) {
 			jlq_dwc2_otg_start_host(jlq_otg, 0);
-			pm_qos_remove_request(&jlq_otg->pm_qos);
+			if (pm_qos_request_active(&jlq_otg->pm_qos))
+				pm_qos_remove_request(&jlq_otg->pm_qos);
 			jlq_otg->state = USB_STATE_UNDEFINED;
 			work = 1;
 		}
@@ -702,7 +713,7 @@ static int jlq_dwc2_otg_vbus_notifier(struct notifier_block *nb,
 			if (jlq_otg->state == USB_STATE_IDLE)
 				jlq_otg->state = USB_STATE_UNDEFINED;
 		}
-		queue_delayed_work(jlq_otg->sm_usb_wq, &jlq_otg->sm_work, 0);
+		mod_delayed_work(jlq_otg->sm_usb_wq, &jlq_otg->sm_work, 0);
 	}
 
 	return NOTIFY_DONE;
@@ -732,7 +743,7 @@ static int jlq_dwc2_otg_id_notifier(struct notifier_block *nb,
 			if (jlq_otg->state == USB_STATE_IDLE)
 				jlq_otg->state = USB_STATE_UNDEFINED;
 		}
-		queue_delayed_work(jlq_otg->sm_usb_wq, &jlq_otg->sm_work, 0);
+		mod_delayed_work(jlq_otg->sm_usb_wq, &jlq_otg->sm_work, 0);
 	}
 
 	return NOTIFY_DONE;
@@ -1102,7 +1113,10 @@ static int jlq_dwc2_otg_remove(struct platform_device *pdev)
 	if (jlq_otg->typec_port)
 		typec_unregister_port(jlq_otg->typec_port);
 	wakeup_source_unregister(jlq_otg->wakesrc);
-	jlq_dwc2_otg_phy_enable_power(jlq_otg, false);
+	if (pm_qos_request_active(&jlq_otg->pm_qos))
+		pm_qos_remove_request(&jlq_otg->pm_qos);
+	if (jlq_otg->vol_en_flag)
+		jlq_dwc2_otg_phy_enable_power(jlq_otg, false);
 
 	return 0;
 }
