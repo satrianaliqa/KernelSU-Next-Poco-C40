@@ -78,6 +78,7 @@ static void susfs_restore_creds(const struct cred *orig_cred) {
 /* sus_path */
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 DEFINE_STATIC_KEY_FALSE(susfs_has_sus_path);
+DEFINE_STATIC_KEY_FALSE(susfs_has_sus_path_loop);
 DEFINE_STATIC_SRCU(susfs_srcu_sus_path_loop);
 static DEFINE_MUTEX(susfs_mutex_lock_sus_path);
 static LIST_HEAD(LH_SUS_PATH_LOOP);
@@ -177,6 +178,8 @@ void susfs_add_sus_path_loop(void __user **user_info) {
 	}
 	list_add_tail_rcu(&new_list->list, &LH_SUS_PATH_LOOP);
 	mutex_unlock(&susfs_mutex_lock_sus_path);
+	if (!static_key_enabled(&susfs_has_sus_path_loop))
+		static_branch_enable(&susfs_has_sus_path_loop);
 	if (!static_key_enabled(&susfs_has_sus_path))
 		static_branch_enable(&susfs_has_sus_path);
 	SUSFS_LOGI("target_pathname: '%s', is successfully added to LH_SUS_PATH_LOOP\n", new_list->target_pathname);
@@ -236,9 +239,9 @@ static inline bool is_i_uid_not_allowed(uid_t i_uid) {
  *   since the uid of path like /sdcard/TWRP will be the uid of your MediaProvider module.
  */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
-bool susfs_is_inode_sus_path(struct mnt_idmap* idmap, struct inode *inode)
+bool __susfs_is_inode_sus_path(struct mnt_idmap* idmap, struct inode *inode)
 #else
-bool susfs_is_inode_sus_path(struct inode *inode)
+bool __susfs_is_inode_sus_path(struct inode *inode)
 #endif
 {
 	struct fuse_inode *fi = NULL;
@@ -327,7 +330,7 @@ out_copy_to_user:
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 DEFINE_STATIC_KEY_FALSE(susfs_has_sus_kstat);
 static DEFINE_MUTEX(susfs_mutex_lock_sus_kstat);
-static DEFINE_HASHTABLE(SUS_KSTAT_HLIST, 14);
+static DEFINE_HASHTABLE(SUS_KSTAT_HLIST, 10);
 
 extern int calculate_f_flags_wrapper(struct vfsmount *mnt);
 extern int statfs_by_dentry_wrapper(struct dentry *dentry, struct kstatfs *buf);
@@ -979,7 +982,7 @@ void susfs_spoof_cmdline_or_bootconfig(struct seq_file *m) {
 /* open_redirect */
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 static DEFINE_MUTEX(susfs_mutex_lock_open_redirect);
-static DEFINE_HASHTABLE(OPEN_REDIRECT_HLIST, 14);
+static DEFINE_HASHTABLE(OPEN_REDIRECT_HLIST, 10);
 DEFINE_SRCU(susfs_srcu_open_redirect);
 
 void susfs_add_open_redirect(void __user **user_info) {

@@ -40,7 +40,7 @@
 #include <linux/init_task.h>
 #include <linux/uaccess.h>
 #if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
-#include <linux/susfs_def.h>
+#include <linux/susfs.h>
 #endif
 
 #include "internal.h"
@@ -50,7 +50,6 @@
 #include <trace/events/namei.h>
 
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-extern bool susfs_is_inode_sus_path(struct inode *inode);
 extern const struct qstr susfs_fake_qstr_name;
 #endif
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
@@ -1749,8 +1748,8 @@ static int lookup_fast(struct nameidata *nd,
 			path->dentry = dentry;
 			if (likely(__follow_mount_rcu(nd, path, inode, seqp))) {
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-				if (is_nd_state_lookup_last_and_open_last && *inode &&
-				    susfs_is_inode_sus_path(*inode))
+				if (is_nd_state_lookup_last_and_open_last && path->dentry != dentry &&
+				    *inode && susfs_is_inode_sus_path(*inode))
 					return -ENOENT;
 #endif
 				return 1;

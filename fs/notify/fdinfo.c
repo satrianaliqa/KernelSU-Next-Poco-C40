@@ -14,7 +14,7 @@
 #include <linux/proc_fs.h>
 #include <linux/exportfs.h>
 #ifdef CONFIG_KSU_SUSFS
-#include <linux/susfs_def.h>
+#include <linux/susfs.h>
 #endif // #ifdef CONFIG_KSU_SUSFS
 
 #include "inotify/inotify.h"
@@ -102,7 +102,8 @@ static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
 	inode = igrab(fsnotify_conn_inode(mark->connector));
 	if (inode) {
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-		if (susfs_is_current_app_uid()) {
+		if (static_branch_unlikely(&susfs_has_sus_kstat) &&
+		    susfs_is_current_app_uid()) {
 			bool is_fuse = false;
 			if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
 				unsigned long orig_ino = inode->i_ino;

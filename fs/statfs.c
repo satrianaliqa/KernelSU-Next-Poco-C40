@@ -136,7 +136,8 @@ int vfs_statfs(const struct path *path, struct kstatfs *buf)
 	int error;
 
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	if (susfs_is_current_app_uid()) {
+	if (static_branch_unlikely(&susfs_has_sus_kstat) &&
+	    susfs_is_current_app_uid()) {
 		struct inode *inode = d_backing_inode(path->dentry);
 		bool is_fuse = false;
 		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
