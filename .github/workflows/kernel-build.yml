@@ -63,7 +63,7 @@ jobs:
       zip_name: ${{ steps.package.outputs.zip_name }}
     steps:
       - name: Check out kernel
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
@@ -243,7 +243,7 @@ jobs:
       attestations: write
     steps:
       - name: Check out main history
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
