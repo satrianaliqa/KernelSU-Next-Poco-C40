@@ -50,7 +50,7 @@ static int pm6125_write(struct regmap *regmap, u16 reg, u8 *val, int count)
 {
 	int rc;
 
-	pr_debug("Writing 0x%02x to 0x%04x\n", val, reg);
+	pr_debug("Writing 0x%02x to 0x%04x\n", (val && count > 0) ? *val : 0, reg);
 	rc = regmap_bulk_write(regmap, reg, val, count);
 	if (rc < 0)
 		pr_err("failed to write 0x%04x\n", reg);
@@ -137,6 +137,14 @@ static int jr510_pon_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int jr510_pon_remove(struct platform_device *pdev)
+{
+	atomic_notifier_chain_unregister(&panic_notifier_list, &jlq_panic_nb);
+	unregister_reboot_notifier(&jlq_reboot_nb);
+	g_pon = NULL;
+	return 0;
+}
+
 static const struct of_device_id jr510_pon_id_table[] = {
 	{ .compatible = "jlq,jr510-restart" },
 	{ }
@@ -145,6 +153,7 @@ MODULE_DEVICE_TABLE(of, jr510_pon_id_table);
 
 static struct platform_driver jr510_pon_driver = {
 	.probe = jr510_pon_probe,
+	.remove = jr510_pon_remove,
 	.driver = {
 		.name = "jr510-restart",
 		.of_match_table = of_match_ptr(jr510_pon_id_table),
