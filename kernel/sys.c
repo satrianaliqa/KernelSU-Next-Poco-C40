@@ -1239,12 +1239,13 @@ DECLARE_RWSEM(uts_sem);
  * And we map 4.x and later versions to 2.6.60+x, so 4.0/5.0/6.0/... would be
  * 2.6.60.
  */
-static int override_release(char __user *release, size_t len)
+static int override_release(char __user *release, const char *src_release,
+			    size_t len)
 {
 	int ret = 0;
 
 	if (current->personality & UNAME26) {
-		const char *rest = UTS_RELEASE;
+		const char *rest = src_release;
 		char buf[65] = { 0 };
 		int ndots = 0;
 		unsigned v;
@@ -1284,7 +1285,7 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 
-	if (override_release(name->release, sizeof(name->release)))
+	if (override_release(name->release, tmp.release, sizeof(name->release)))
 		return -EFAULT;
 	if (override_architecture(name))
 		return -EFAULT;
@@ -1304,11 +1305,21 @@ SYSCALL_DEFINE1(uname, struct old_utsname __user *, name)
 
 	down_read(&uts_sem);
 	memcpy(&tmp, utsname(), sizeof(tmp));
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+	if (static_branch_likely(&susfs_is_uname_spoof_buffer_set)) {
+		struct new_utsname spoof_tmp;
+
+		memcpy(&spoof_tmp, utsname(), sizeof(spoof_tmp));
+		susfs_spoof_uname(&spoof_tmp);
+		strscpy(tmp.release, spoof_tmp.release, sizeof(tmp.release));
+		strscpy(tmp.version, spoof_tmp.version, sizeof(tmp.version));
+	}
+#endif
 	up_read(&uts_sem);
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 
-	if (override_release(name->release, sizeof(name->release)))
+	if (override_release(name->release, tmp.release, sizeof(name->release)))
 		return -EFAULT;
 	if (override_architecture(name))
 		return -EFAULT;
@@ -1330,13 +1341,23 @@ SYSCALL_DEFINE1(olduname, struct oldold_utsname __user *, name)
 	memcpy(&tmp.release, &utsname()->release, __OLD_UTS_LEN);
 	memcpy(&tmp.version, &utsname()->version, __OLD_UTS_LEN);
 	memcpy(&tmp.machine, &utsname()->machine, __OLD_UTS_LEN);
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+	if (static_branch_likely(&susfs_is_uname_spoof_buffer_set)) {
+		struct new_utsname spoof_tmp;
+
+		memcpy(&spoof_tmp, utsname(), sizeof(spoof_tmp));
+		susfs_spoof_uname(&spoof_tmp);
+		strscpy(tmp.release, spoof_tmp.release, __OLD_UTS_LEN);
+		strscpy(tmp.version, spoof_tmp.version, __OLD_UTS_LEN);
+	}
+#endif
 	up_read(&uts_sem);
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 
 	if (override_architecture(name))
 		return -EFAULT;
-	if (override_release(name->release, sizeof(name->release)))
+	if (override_release(name->release, tmp.release, sizeof(name->release)))
 		return -EFAULT;
 	return 0;
 }
