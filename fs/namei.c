@@ -3683,6 +3683,15 @@ finish_open:
 	if (error)
 		return error;
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+	if (open_flag & O_CREAT) {
+		error = -EISDIR;
+		if (d_is_dir(nd->path.dentry))
+			goto out;
+		error = may_create_in_sticky(dir_mode, dir_uid,
+					     d_backing_inode(nd->path.dentry));
+		if (unlikely(error))
+			goto out;
+	}
 	if (!(nd->flags & LOOKUP_ROOT) && nd->path.dentry && nd->path.dentry->d_inode &&
 		SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(nd->path.dentry->d_inode))
 	{
@@ -3708,10 +3717,12 @@ finish_open:
 		error = -EISDIR;
 		if (d_is_dir(nd->path.dentry))
 			goto out;
+#ifndef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 		error = may_create_in_sticky(dir_mode, dir_uid,
 					     d_backing_inode(nd->path.dentry));
 		if (unlikely(error))
 			goto out;
+#endif
 	}
 	error = -ENOTDIR;
 	if ((nd->flags & LOOKUP_DIRECTORY) && !d_can_lookup(nd->path.dentry))

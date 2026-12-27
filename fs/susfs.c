@@ -986,6 +986,8 @@ void susfs_add_open_redirect(void __user **user_info) {
 	struct st_susfs_open_redirect *info;
 	struct st_susfs_open_redirect_hlist *new_entry_target, *new_entry_redirected;
 	struct st_susfs_open_redirect_hlist *tmp_entry, *tmp_entry_target = NULL, *tmp_entry_redirected = NULL;
+	char old_redirected_pathname[SUSFS_MAX_LEN_PATHNAME];
+	bool clear_old_redirected = false;
 	struct hlist_node *tmp_hlist_node;
 	struct path target_path, redirected_path;
 	struct inode *target_inode, *redirected_inode;
@@ -1148,14 +1150,31 @@ void susfs_add_open_redirect(void __user **user_info) {
 	/* Insert replacements before unlinking old entries so SRCU readers never observe a gap. */
 	hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_target->node, new_entry_target->target_ino);
 	hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_redirected->node, new_entry_redirected->target_ino);
-	if (tmp_entry_redirected)
+	if (tmp_entry_redirected) {
+		if (strcmp(tmp_entry_redirected->info.target_pathname, info->redirected_pathname)) {
+			strscpy(old_redirected_pathname, tmp_entry_redirected->info.target_pathname,
+				sizeof(old_redirected_pathname));
+			clear_old_redirected = true;
+		}
 		hash_del_rcu(&tmp_entry_redirected->node);
+	}
 	if (tmp_entry_target)
 		hash_del_rcu(&tmp_entry_target->node);
 	// we need to mark both target and redirected path inode just for spoofing readlink as well
 	set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_mapping->flags);
 	set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_mapping->flags);
 	mutex_unlock(&susfs_mutex_lock_open_redirect);
+	if (clear_old_redirected) {
+		struct path old_path;
+
+		if (!kern_path(old_redirected_pathname, 0, &old_path)) {
+			struct inode *old_inode = d_backing_inode(old_path.dentry);
+
+			if (old_inode && old_inode->i_mapping)
+				clear_bit(AS_FLAGS_OPEN_REDIRECT, &old_inode->i_mapping->flags);
+			path_put(&old_path);
+		}
+	}
 	if (tmp_entry_target || tmp_entry_redirected) {
 		synchronize_srcu(&susfs_srcu_open_redirect);
 		kfree(tmp_entry_redirected);
@@ -2153,6 +2172,19 @@ static int susfs_sdcard_monitor_fn(void *data)
 		if (grp)
 			fsnotify_destroy_group(grp);
 		goto out_disable_flag;
+	}
+
+	{
+		struct path tmp_path;
+
+		if (!kern_path(SDCARD_ANDROID_PATH, LOOKUP_FOLLOW, &tmp_path)) {
+			path_put(&tmp_path);
+			if (!test_and_set_bit(0, &sdcard_cleanup_scheduled)) {
+				SUSFS_LOGI("'%s' already decrypted, deferring cleanup for 5 seconds\n",
+					   SDCARD_ANDROID_PATH);
+				queue_delayed_work(system_unbound_wq, &sdcard_cleanup_dwork, 5 * HZ);
+			}
+		}
 	}
 
 	SUSFS_LOGI("ret: %d\n", ret);
