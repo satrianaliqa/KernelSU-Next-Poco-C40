@@ -56,6 +56,8 @@ required=(
 	CONFIG_ZRAM_WRITEBACK=y
 	CONFIG_ICNSS2=y
 	CONFIG_LOG_BUF_SHIFT=19
+	# Required by Android 11 VINTF compatibility_matrix.5.xml (DISALLOW_CONFIG_IKHEADERS_IS_N)
+	CONFIG_IKHEADERS=y
 )
 
 forbidden=()
