@@ -1309,28 +1309,23 @@ int lct_fts_tp_palm_callback(bool en)
 {
 	u8 val;
 	int ret = 0;
-	msleep(600);
+
 	FTS_FUNC_ENTER();
 	if (fts_data->suspended || fts_data->fw_loading) {
 		FTS_ERROR("tp is suspended or flashing, can not to set\n");
-		goto exit;
-
+		return -EIO;
 	}
 	if (!en) {
 		val = 0x05;
-
 	} else {
 		val = 0;
-
 	}
 	ret = fts_write_reg(0x9A, val);
-	if (ret < 0)
-	set_lct_tp_palm_status(en);
+	if (ret >= 0)
+		set_lct_tp_palm_status(en);
 	FTS_INFO("%s PALM", en ? "Disable" : "Enable");
 	fts_data->palm_changed = 1;
-exit:
-	return 0;
-
+	return ret < 0 ? ret : 0;
 }
 #endif
 

@@ -1971,17 +1971,17 @@ int lct_nvt_tp_palm_callback(bool en)
 {
 	uint8_t buf[8] = {0};
 	int32_t ret = 0;
-	msleep(600);
+
 	NVT_LOG("init write_buf[8] = {0}");
-	if( !bTouchIsAwake ) {
+	if (!bTouchIsAwake) {
 		NVT_ERR("tp is suspended, can not to set!");
-		goto exit;
+		return -EIO;
 	}
-	NVT_LOG("en=%d",en);
-  	mutex_lock(&ts->lock);
+	NVT_LOG("en=%d", en);
+	mutex_lock(&ts->lock);
 
 #if NVT_TOUCH_ESD_PROTECT
-    nvt_esd_check_enable(false);
+	nvt_esd_check_enable(false);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
 	msleep(35);
@@ -2001,7 +2001,7 @@ int lct_nvt_tp_palm_callback(bool en)
 		NVT_LOG("screen is locked");
 		buf[1] = buf[1]-1;
 	}
-	ret = CTP_SPI_WRITE(ts->client,buf,3);
+	ret = CTP_SPI_WRITE(ts->client, buf, 3);
 	if (ret < 0) {
 		NVT_ERR("Write palm command fail!");
 		goto exit;
@@ -2010,8 +2010,11 @@ int lct_nvt_tp_palm_callback(bool en)
 //	NVT_LOG("%S PALM",en ? "Disable" : "Enable");
 
 exit:
-  	mutex_unlock(&ts->lock);
-	return 0;
+#if NVT_TOUCH_ESD_PROTECT
+	nvt_esd_check_enable(true);
+#endif /* #if NVT_TOUCH_ESD_PROTECT */
+	mutex_unlock(&ts->lock);
+	return ret < 0 ? ret : 0;
 
 }
 #endif

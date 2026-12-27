@@ -94,6 +94,7 @@ void uninit_lct_tp_gesture(void)
 		TP_LOGW("remove /proc/%s\n", TP_GESTURE_NAME);
 	}
 	kfree(lct_tp_p);
+	lct_tp_p = NULL;
 	return;
 }
 EXPORT_SYMBOL(uninit_lct_tp_gesture);
@@ -146,11 +147,16 @@ static ssize_t lct_proc_tp_gesture_write(struct file *file, const char __user *b
 	page = kzalloc(128, GFP_KERNEL);
 	if (IS_ERR_OR_NULL(page))
 		return -ENOMEM;
-	cnt = simple_write_to_buffer(page, 128, ppos, buf, size);
-	if (cnt <= 0)
+	cnt = simple_write_to_buffer(page, 127, ppos, buf, size);
+	if (cnt <= 0) {
+		kfree(page);
 		return -EINVAL;
-	if (sscanf(page, "%u", &input) != 1)
+	}
+	page[cnt] = '\0';
+	if (sscanf(page, "%u", &input) != 1) {
+		kfree(page);
 		return -EINVAL;
+	}
 	if (input > 0) {
 		if (lct_tp_p->enable_tp_gesture_flag)
 			goto exit;
