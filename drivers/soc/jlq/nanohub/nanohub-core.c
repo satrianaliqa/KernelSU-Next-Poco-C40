@@ -799,6 +799,9 @@ static ssize_t nanohub_write(struct file *file, const char *buffer,
 	struct nanohub_data *data = io->data;
 	int ret;
 
+	if (length > NANOHUB_PACKET_PAYLOAD_MAX)
+		return -EINVAL;
+
 	ret = request_wakeup_timeout(data, HAL_WAKEUP_TIMEOUT_MS);
 	if (ret < 0) {
 		pr_info("%s: ret:%d\n", __func__, ret);
@@ -845,6 +848,9 @@ static void nanohub_destroy_devices(struct nanohub_data *data)
 
 static bool nanohub_os_log(char *buffer, int len)
 {
+	if (len < 5)
+		return false;
+
 	if (le32_to_cpu((((uint32_t *)buffer)[0]) & 0x7FFFFFFF) ==
 	    OS_LOG_EVENTID) {
 		char *mtype, *mdata = &buffer[5];
