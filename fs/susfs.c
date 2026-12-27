@@ -1296,8 +1296,10 @@ static DEFINE_MUTEX(susfs_mutex_lock_priority_uid_filter);
  * Protected by susfs_mutex_lock_priority_uid_filter.
  */
 static char *susfs_priority_app_strings = NULL;
+static u64 susfs_priority_uid_filter_gen = 0;
 /* Ensures that there is only one resolving thread running at the same time */
 static atomic_t susfs_priority_app_strings_running = ATOMIC_INIT(0);
+static atomic_t susfs_priority_app_strings_dirty = ATOMIC_INIT(0);
 
 /*
  * Checks whether the given string is a valid app package name.
@@ -1382,15 +1384,13 @@ static int susfs_parse_priority_app_names(char *app_str, unsigned long *bits, bo
 	if (IS_ERR(fp)) {
 		ret = PTR_ERR(fp);
 		SUSFS_LOGE("failed to open /data/system/packages.list: %d\n", ret);
-		if (skip_failed)
-			ret = 0;
 		goto out_free_names;
 	}
 
 	fsize = i_size_read(file_inode(fp));
 	if (fsize <= 0 || fsize > (4 * 1024 * 1024)) {
 		filp_close(fp, NULL);
-		ret = skip_failed ? 0 : -EFBIG;
+		ret = (fsize <= 0) ? -EINVAL : -EFBIG;
 		goto out_free_names;
 	}
 
@@ -1405,7 +1405,7 @@ static int susfs_parse_priority_app_names(char *app_str, unsigned long *bits, bo
 	read_ret = kernel_read(fp, buf, (size_t)fsize, &pos);
 	filp_close(fp, NULL);
 	if (read_ret != (ssize_t)fsize) {
-		ret = skip_failed ? 0 : -EIO;
+		ret = -EIO;
 		goto out_free_buf;
 	}
 
@@ -1579,6 +1579,7 @@ void susfs_set_priority_uid_filter(void __user **user_info) {
 	new_bitmap = NULL;
 	kvfree(susfs_priority_app_strings);
 	susfs_priority_app_strings = new_app_strings;
+	susfs_priority_uid_filter_gen++;
 	new_app_strings = NULL;
 	mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
 	if (old_bitmap)
@@ -1613,6 +1614,8 @@ static int susfs_priority_app_strings_worker(void *data) {
 	const struct cred *orig_cred = NULL;
 	char *app_strings = NULL;
 	size_t app_str_len = 0;
+	u64 gen;
+	int passes = 0;
 	int ret = 0;
 
 	/*
@@ -1624,43 +1627,64 @@ static int susfs_priority_app_strings_worker(void *data) {
 	if (!orig_cred)
 		goto out;
 
-	/* take a snapshot of the stored app package names */
-	mutex_lock(&susfs_mutex_lock_priority_uid_filter);
-	if (susfs_priority_app_strings) {
-		app_str_len = strlen(susfs_priority_app_strings);
-		app_strings = kvmalloc(app_str_len + 1, GFP_KERNEL | __GFP_ZERO);
-		if (app_strings)
-			memcpy(app_strings, susfs_priority_app_strings, app_str_len + 1);
-	}
-	mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
+	do {
+		atomic_set(&susfs_priority_app_strings_dirty, 0);
+		old_bitmap = NULL;
 
-	if (!app_strings)
-		goto out_restore_creds;
+		/* take a snapshot of the stored app package names and generation */
+		mutex_lock(&susfs_mutex_lock_priority_uid_filter);
+		gen = susfs_priority_uid_filter_gen;
+		if (susfs_priority_app_strings) {
+			app_str_len = strlen(susfs_priority_app_strings);
+			app_strings = kvmalloc(app_str_len + 1, GFP_KERNEL | __GFP_ZERO);
+			if (app_strings)
+				memcpy(app_strings, susfs_priority_app_strings, app_str_len + 1);
+		}
+		mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
 
-	new_bitmap = (struct susfs_priority_uid_filter_bitmap *)kzalloc(sizeof(*new_bitmap), GFP_KERNEL);
-	if (!new_bitmap)
-		goto out_restore_creds;
+		if (!app_strings)
+			break;
 
-	/* the apps that are uninstalled already are skipped */
-	ret = susfs_parse_priority_app_names(app_strings, new_bitmap->bits, true);
-	if (ret)
-		goto out_restore_creds;
+		new_bitmap = (struct susfs_priority_uid_filter_bitmap *)kzalloc(sizeof(*new_bitmap), GFP_KERNEL);
+		if (!new_bitmap) {
+			kvfree(app_strings);
+			app_strings = NULL;
+			break;
+		}
 
-	/*
-	 * The old bitmap is zeroed and the newly resolved uids are mapped into
-	 * the new one, which is then published to the readers.
-	 */
-	mutex_lock(&susfs_mutex_lock_priority_uid_filter);
-	old_bitmap = rcu_dereference_protected(priority_uid_filter_bitmap, lockdep_is_held(&susfs_mutex_lock_priority_uid_filter));
-	rcu_assign_pointer(priority_uid_filter_bitmap, new_bitmap);
-	new_bitmap = NULL;
-	mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
-	if (old_bitmap)
-		kfree_rcu(old_bitmap, rcu);
+		/* the apps that are uninstalled already are skipped */
+		ret = susfs_parse_priority_app_names(app_strings, new_bitmap->bits, true);
+		kvfree(app_strings);
+		app_strings = NULL;
+		if (ret) {
+			kfree(new_bitmap);
+			new_bitmap = NULL;
+			break;
+		}
 
-	SUSFS_LOGI("the uids of the priority uid filter are resolved again\n");
+		/*
+		 * Publish only if no newer susfs_set_priority_uid_filter() call
+		 * updated susfs_priority_app_strings while we were parsing.
+		 */
+		mutex_lock(&susfs_mutex_lock_priority_uid_filter);
+		if (gen == susfs_priority_uid_filter_gen) {
+			old_bitmap = rcu_dereference_protected(priority_uid_filter_bitmap, lockdep_is_held(&susfs_mutex_lock_priority_uid_filter));
+			rcu_assign_pointer(priority_uid_filter_bitmap, new_bitmap);
+			new_bitmap = NULL;
+		}
+		mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
 
-out_restore_creds:
+		if (new_bitmap) {
+			kfree(new_bitmap);
+			new_bitmap = NULL;
+			atomic_set(&susfs_priority_app_strings_dirty, 1);
+		} else if (old_bitmap) {
+			kfree_rcu(old_bitmap, rcu);
+			SUSFS_LOGI("the uids of the priority uid filter are resolved again\n");
+		}
+		passes++;
+	} while (passes < 4 && atomic_xchg(&susfs_priority_app_strings_dirty, 0));
+
 	susfs_restore_creds(orig_cred);
 	orig_cred = NULL;
 out:
@@ -1669,6 +1693,8 @@ out:
 	if (app_strings)
 		kvfree(app_strings);
 	atomic_set(&susfs_priority_app_strings_running, 0);
+	if (atomic_xchg(&susfs_priority_app_strings_dirty, 0))
+		susfs_parse_priority_app_strings();
 
 	return ret;
 }
@@ -1680,8 +1706,10 @@ out:
  */
 void susfs_parse_priority_app_strings(void) {
 	/* do not spawn a new thread if there is already one running */
-	if (atomic_cmpxchg(&susfs_priority_app_strings_running, 0, 1))
+	if (atomic_cmpxchg(&susfs_priority_app_strings_running, 0, 1)) {
+		atomic_set(&susfs_priority_app_strings_dirty, 1);
 		return;
+	}
 
 	if (IS_ERR(kthread_run(susfs_priority_app_strings_worker, NULL, "kworker/u:pkg"))) {
 		atomic_set(&susfs_priority_app_strings_running, 0);
