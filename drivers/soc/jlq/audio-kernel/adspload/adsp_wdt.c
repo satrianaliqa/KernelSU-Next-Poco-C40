@@ -228,8 +228,8 @@ static irqreturn_t adsp_wdt_bite_after(int irq, void *dev_id)
 
                 write_crash_reason(reason);
             }
+            iounmap(loca_adsp_state_base);
         }
-        iounmap(loca_adsp_state_base);
     }
 
     pr_crit(MSG_TAG"---IMPORTANT! Please CTRL+C/V above info!---\n");
@@ -325,11 +325,11 @@ static int adsp_wdt_parse_dt(struct platform_device *pdev,
         return -ENODEV;
     }
     wdt->crg_base = of_iomap(dev_node, 0);
-    if (IS_ERR(wdt->crg_base)) {
+    of_node_put(dev_node);
+    if (!wdt->crg_base) {
         dev_err(&pdev->dev, "crg_base reg ioremap failed\n");
         return -ENOMEM;
     }
-    of_node_put(dev_node);
 #endif
 
     wdt->tclk = devm_clk_get(&pdev->dev, "wdt1_tclk");
@@ -454,20 +454,16 @@ static int adsp_wdt_probe(struct platform_device *pdev)
 
 static int adsp_wdt_remove(struct platform_device *pdev)
 {
-#ifdef ADSP_WDT_CLK_BY_ADSP
-    //struct adsp_wdt_dev *wdt = platform_get_drvdata(pdev);
-    //clk_unprepare(wdt->pclk);
-    //clk_unprepare(wdt->tclk);
-#else
     struct adsp_wdt_dev *wdt = platform_get_drvdata(pdev);
-    if (wdt->tclk) {
-        clk_disable_unprepare(wdt->tclk);
-        clk_put(wdt->tclk);
-    }
 
-    if (wdt->pclk) {
-        clk_disable_unprepare(wdt->pclk);
-        clk_put(wdt->pclk);
+#ifndef ADSP_WDT_CLK_BY_ADSP
+    if (wdt && wdt->tclk)
+        clk_disable_unprepare(wdt->tclk);
+#endif
+#ifdef ADSP_WDT_CTL
+    if (wdt && wdt->crg_base) {
+        iounmap(wdt->crg_base);
+        wdt->crg_base = NULL;
     }
 #endif
 

@@ -48,6 +48,7 @@
 /*ctrl reg base*/
 static unsigned int toplpm_base;
 static unsigned int audiosys_base;
+static void __iomem *audio_sysctrl_stall_base = NULL;
 
 /*icc node*/
 #define ICC_NAME_KEY "adsp-icc"
@@ -55,7 +56,6 @@ static unsigned int audiosys_base;
 #ifdef ADSP_LPM
 
 static struct icc_path *adsp_icc_path = NULL;
-static void __iomem *audio_sysctrl_stall_base = NULL;
 
 int adsp_lpm_init(struct platform_device *pdev)
 {
