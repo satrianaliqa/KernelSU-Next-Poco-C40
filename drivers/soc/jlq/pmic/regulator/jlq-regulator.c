@@ -329,11 +329,12 @@ int mailbox_set_voltage(struct regulator_dev *rdev, int min_uV, int max_uV)
 
 		ret = pm6125_write(rdev->regmap, vreg->base + VSET_LB, vset_raw, 2);
 		if (ret < 0) {
-			do {
+			int retry;
+
+			for (retry = 0; retry < 10 && ret < 0; retry++)
 				ret = pm6125_write(rdev->regmap, vreg->base + VSET_LB, vset_raw, 2);
-				if (!ret)
-					break;
-			} while (ret < 0);
+			if (ret < 0)
+				pr_err_ratelimited("pm6125_write failed after retries: %d\n", ret);
 		}
 		put_regulator_arbiter();
 		spin_unlock_irqrestore(&mailbox_lock, flags);
@@ -354,11 +355,12 @@ int mailbox_set_voltage(struct regulator_dev *rdev, int min_uV, int max_uV)
 
 		ret = pm6125_write(rdev->regmap, vreg->base + VSET_LB, vset_raw, 2);
 		if (ret < 0) {
-			do {
+			int retry;
+
+			for (retry = 0; retry < 10 && ret < 0; retry++)
 				ret = pm6125_write(rdev->regmap, vreg->base + VSET_LB, vset_raw, 2);
-				if (!ret)
-					break;
-			} while (ret < 0);
+			if (ret < 0)
+				pr_err_ratelimited("pm6125_write failed after retries: %d\n", ret);
 		}
 		put_regulator_arbiter();
 		spin_unlock_irqrestore(&mailbox_lock, flags);
@@ -373,11 +375,12 @@ int mailbox_set_voltage(struct regulator_dev *rdev, int min_uV, int max_uV)
 		size += sprintf(buf + size, "%c", 'N');
 		ret = pm6125_read(rdev->regmap, vreg->base + VSET_LB, vget_volt, 2);
 		if (ret < 0) {
-			do {
+			int retry;
+
+			for (retry = 0; retry < 10 && ret < 0; retry++)
 				ret = pm6125_read(rdev->regmap, vreg->base + VSET_LB, vget_volt, 2);
-				if (!ret)
-					break;
-			} while (ret < 0);
+			if (ret < 0)
+				pr_err_ratelimited("pm6125_read failed after retries: %d\n", ret);
 		}
 
 		size += sprintf(buf + size, "%c", 'E');
@@ -393,12 +396,13 @@ int mailbox_set_voltage(struct regulator_dev *rdev, int min_uV, int max_uV)
 			size += sprintf(buf + size, "%c", 'U');
 			ret = pm6125_write(rdev->regmap, vreg->base + VSET_LB, vset_raw, 2);
 			if (ret < 0) {
-				do {
+				int retry;
+
+				for (retry = 0; retry < 10 && ret < 0; retry++)
 					ret = pm6125_write(rdev->regmap, vreg->base + VSET_LB,
-										vset_raw, 2);
-					if (!ret)
-						break;
-				} while (ret < 0);
+							   vset_raw, 2);
+				if (ret < 0)
+					pr_err_ratelimited("pm6125_write failed after retries: %d\n", ret);
 			}
 		}
 
@@ -411,11 +415,12 @@ int mailbox_set_voltage(struct regulator_dev *rdev, int min_uV, int max_uV)
 print_ipc:
 	ret = pm6125_read(rdev->regmap, vreg->base + VSET_LB, vget_raw, 2);
 	if (ret < 0) {
-		do {
+		int retry;
+
+		for (retry = 0; retry < 10 && ret < 0; retry++)
 			ret = pm6125_read(rdev->regmap, vreg->base + VSET_LB, vget_raw, 2);
-			if (!ret)
-				break;
-		} while (ret < 0);
+		if (ret < 0)
+			pr_err_ratelimited("pm6125_read failed after retries: %d\n", ret);
 	}
 	size += sprintf(buf + size, "%c", 'R');
 	if (!strcmp(rdev->constraints->name, "pm6125_s3"))
@@ -645,38 +650,50 @@ static int jlq_regulator_probe(struct platform_device *pdev)
 	reg_config.of_node	= dev->of_node;
 	reg_config.regmap = regmap;
 
-	if (!ch && vreg->enable_request) {
-		init_completion(&cmd_complete);
-		spin_lock_init(&mailbox_lock);
-		rc = bridge_name_open("VREGULATOR", 4, &ch, vreg, regulator_notify);
-		if (rc) {
-			dev_err(dev, "open bridge failed; err=%d\n", rc);
+	{
+		bool opened_bridge = false;
+
+		if (!ch && vreg->enable_request) {
+			init_completion(&cmd_complete);
+			spin_lock_init(&mailbox_lock);
+			rc = bridge_name_open("VREGULATOR", 4, &ch, vreg, regulator_notify);
+			if (rc) {
+				dev_err(dev, "open bridge failed; err=%d\n", rc);
+				return rc;
+			}
+			opened_bridge = true;
+			dev_node = of_find_compatible_node(NULL,
+								NULL, "jlq,top-mailbox-base");
+			if (dev_node) {
+				mailbox_arbiter_base = of_iomap(dev_node, 0);
+				of_node_put(dev_node);
+			}
+			if (mailbox_arbiter_base)
+				init_regulator_arbiter();
+			ipc_log_reg_s3s8 = ipc_log_context_create(
+					IPC_LOG_PAGES, "jlq-reg-s3s8", 0);
+			debugfs_dir = debugfs_create_dir("test-dvfs", NULL);
+			if (!debugfs_dir)
+				pr_err("dvfs: error creating debugfs directory\n");
+			debugfs_create_u32("enable", 0600, debugfs_dir, &enable_dvfs_flag);
+		}
+
+		rdev = devm_regulator_register(dev, &vreg->rdesc, &reg_config);
+		if (IS_ERR(rdev)) {
+			rc = PTR_ERR(rdev);
+			if (opened_bridge) {
+				bridge_release(ch);
+				ch = NULL;
+				if (mailbox_arbiter_base) {
+					iounmap(mailbox_arbiter_base);
+					mailbox_arbiter_base = NULL;
+				}
+			}
+			if (rc != -EPROBE_DEFER)
+				dev_err(dev, "%s: regulator_register failed\n",
+					__func__);
 			return rc;
 		}
-		dev_node = of_find_compatible_node(NULL,
-								NULL, "jlq,top-mailbox-base");
-		if (dev_node) {
-			mailbox_arbiter_base = of_iomap(dev_node, 0);
-			of_node_put(dev_node);
-		}
-		if (mailbox_arbiter_base)
-			init_regulator_arbiter();
-		ipc_log_reg_s3s8 = ipc_log_context_create(
-				IPC_LOG_PAGES, "jlq-reg-s3s8", 0);
-		debugfs_dir = debugfs_create_dir("test-dvfs", NULL);
-		if (!debugfs_dir)
-			pr_err("dvfs: error creating debugfs directory\n");
-		debugfs_create_u32("enable", 0600, debugfs_dir, &enable_dvfs_flag);
-
-	}
-
-	rdev = devm_regulator_register(dev, &vreg->rdesc, &reg_config);
-	if (IS_ERR(rdev)) {
-		rc = PTR_ERR(rdev);
-		if (rc != -EPROBE_DEFER)
-			dev_err(dev, "%s: regulator_register failed\n",
-				__func__);
-		return rc;
 	}
 
 	if (!strcmp(rdev->constraints->name, "pm6125_s1"))
