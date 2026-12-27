@@ -115,8 +115,10 @@ void sysdump_collect_minidump(struct jlq_sysdump_dev *s)
 	 */
 	return;
 	for (i = 0; i < s->minidump_region_num; i++) {
-		if (!region->size || region->base >= U32_MAX)
+		if (!region->size || !region->ioaddr || region->base >= U32_MAX) {
+			region++;
 			continue;
+		}
 
 		if (region->size + io_size > s->minidump_size)
 			break;
@@ -131,6 +133,9 @@ void sysdump_collect_minidump(struct jlq_sysdump_dev *s)
 static int sysdump_panic_notifier(struct notifier_block *nb,
 	unsigned long action, void *p)
 {
+	if (!sdev)
+		return NOTIFY_DONE;
+
 	sysdump_collect_minidump(sdev);
 #if IS_ENABLED(CONFIG_JLQ_ISR_MONITOR)
 	show_isr_monitor();
@@ -151,12 +156,16 @@ static int reboot_edl_notifier(struct notifier_block *nb,
 	unsigned long action, void *p)
 {
 	char *cmd = (char *)p;
-	uint32_t reg = readl(sdev->base + START_REG0);
+	uint32_t reg;
 
-	if (!cmd)
+	if (!sdev || !sdev->base)
 		return NOTIFY_DONE;
 
+	reg = readl(sdev->base + START_REG0);
+
 	if (action == SYS_RESTART) {
+		if (!cmd)
+			return NOTIFY_DONE;
 		if (!strcmp(cmd, "edl")) {
 			pr_info("emergency download\n");
 			writel(0xa0000000, sdev->base + START_REG0);
@@ -274,16 +283,24 @@ static int jlq_sysdump_parse_dt(struct platform_device *pdev,
 
 	buf = devm_kzalloc(&pdev->dev,
 		8 * dev->minidump_region_num, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
 	ret = of_property_read_u32_array(pdev->dev.of_node,
 		"mini_dump_region",
 		buf,
 		2 * dev->minidump_region_num);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < dev->minidump_region_num; i++) {
 		struct minidump_region *region = &dev->minidump_region[i];
 		region->base = buf[i * 2];
 		region->size = buf[i * 2 + 1];
-		region->ioaddr = ioremap(region->base, region->size);
+		region->ioaddr = devm_ioremap(&pdev->dev, region->base, region->size);
+		if (!region->ioaddr)
+			dev_warn(&pdev->dev, "ioremap minidump region 0x%llx failed\n",
+				 (unsigned long long)region->base);
 	}
 	dev->minidump_addr = devm_kzalloc(&pdev->dev, dev->minidump_size,
 		GFP_KERNEL);
@@ -483,6 +500,7 @@ error:
 static int jlq_sysdump_remove(struct platform_device *pdev)
 {
 	atomic_notifier_chain_unregister(&panic_notifier_list, &force_dump_nb);
+	sdev = NULL;
 	return 0;
 }
 
