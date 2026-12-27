@@ -130,6 +130,9 @@ static ssize_t icnss_sysfs_store(struct kobject *kobj,
 {
 	struct icnss_priv *priv = icnss_get_plat_priv();
 
+	if (!priv)
+		return -ENODEV;
+
 	atomic_set(&priv->is_shutdown, true);
 	icnss_pr_dbg("Received shutdown indication");
 	return count;
@@ -4259,9 +4262,9 @@ static int icnss_pm_suspend(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (priv->magic != ICNSS_MAGIC) {
+	if (!priv || priv->magic != ICNSS_MAGIC) {
 		icnss_pr_err("Invalid drvdata for pm suspend: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
+			     dev, priv, priv ? priv->magic : 0);
 		return -EINVAL;
 	}
 
@@ -4297,9 +4300,9 @@ static int icnss_pm_resume(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (priv->magic != ICNSS_MAGIC) {
+	if (!priv || priv->magic != ICNSS_MAGIC) {
 		icnss_pr_err("Invalid drvdata for pm resume: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
+			     dev, priv, priv ? priv->magic : 0);
 		return -EINVAL;
 	}
 
@@ -4327,9 +4330,9 @@ static int icnss_pm_suspend_noirq(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (priv->magic != ICNSS_MAGIC) {
+	if (!priv || priv->magic != ICNSS_MAGIC) {
 		icnss_pr_err("Invalid drvdata for pm suspend_noirq: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
+			     dev, priv, priv ? priv->magic : 0);
 		return -EINVAL;
 	}
 
@@ -4357,9 +4360,9 @@ static int icnss_pm_resume_noirq(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (priv->magic != ICNSS_MAGIC) {
+	if (!priv || priv->magic != ICNSS_MAGIC) {
 		icnss_pr_err("Invalid drvdata for pm resume_noirq: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
+			     dev, priv, priv ? priv->magic : 0);
 		return -EINVAL;
 	}
 
@@ -4387,15 +4390,15 @@ static int icnss_pm_runtime_suspend(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
+	if (!priv || priv->magic != ICNSS_MAGIC) {
+		icnss_pr_err("Invalid drvdata for runtime suspend: dev %pK, data %pK, magic 0x%x\n",
+			     dev, priv, priv ? priv->magic : 0);
+		return -EINVAL;
+	}
+
 	if (priv->device_id != WCN6750_DEVICE_ID) {
 		icnss_pr_err("Ignore runtime suspend:\n");
 		goto out;
-	}
-
-	if (priv->magic != ICNSS_MAGIC) {
-		icnss_pr_err("Invalid drvdata for runtime suspend: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
-		return -EINVAL;
 	}
 
 	if (!priv->ops || !priv->ops->runtime_suspend ||
@@ -4420,15 +4423,15 @@ static int icnss_pm_runtime_resume(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
+	if (!priv || priv->magic != ICNSS_MAGIC) {
+		icnss_pr_err("Invalid drvdata for runtime resume: dev %pK, data %pK, magic 0x%x\n",
+			     dev, priv, priv ? priv->magic : 0);
+		return -EINVAL;
+	}
+
 	if (priv->device_id != WCN6750_DEVICE_ID) {
 		icnss_pr_err("Ignore runtime resume:\n");
 		goto out;
-	}
-
-	if (priv->magic != ICNSS_MAGIC) {
-		icnss_pr_err("Invalid drvdata for runtime resume: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
-		return -EINVAL;
 	}
 
 	if (!priv->ops || !priv->ops->runtime_resume ||
