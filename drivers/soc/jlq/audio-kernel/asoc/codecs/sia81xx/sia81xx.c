@@ -1137,6 +1137,9 @@ static ssize_t sia81xx_cmd_store(
 	char *token;
 	sia81xx_dev_t *sia81xx = (sia81xx_dev_t *)dev_get_drvdata(cd);
 
+	if (!sia81xx)
+		return -ENODEV;
+
 	token = strsep(&cur, split_symb);
 	if (!token)
 		return -EINVAL;
@@ -1227,7 +1230,12 @@ static ssize_t sia81xx_cmd_store(
 		case SIA81XX_CMD_WRITE_BYTE :
 		{
 #ifdef OWI_SUPPORT_WRITE_DATA
-			char data = simple_strtoul(strsep(&cur, split_symb), &after, 10);
+			char data;
+
+			token = strsep(&cur, split_symb);
+			if (!token)
+				return -EINVAL;
+			data = simple_strtoul(token, &after, 10);
 			sia81xx_owi_write_data(sia81xx, 1, &data);
 #else
 			pr_info("[ info][%s] %s: the option "
