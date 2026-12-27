@@ -110,12 +110,12 @@ index 946966dc..a6894b94 100644
 +
  endmenu
 diff --git a/kernel/Makefile b/kernel/Makefile
-index 38164088..002230f5 100644
+index 990080b8..a726e1d7 100644
 --- a/kernel/Makefile
 +++ b/kernel/Makefile
-@@ -22,4 +22,14 @@ format:
+@@ -25,4 +25,14 @@ format:
  check-format:
- 	find . \( -name "*.c" -o -name "*.h" \) -print0 | xargs -0 clang-format --dry-run --Werror
+ 	$(FORMAT_FILES) | xargs -0 clang-format --dry-run --Werror
  
 +## For susfs stuff ##
 +ifeq ($(shell test -e $(srctree)/fs/susfs.c; echo $$?),0)
@@ -130,7 +130,7 @@ index 38164088..002230f5 100644
  # Keep a new line here!! Because someone may append config
 \ No newline at end of file
 diff --git a/kernel/core/init.c b/kernel/core/init.c
-index 9be09872..68c5e933 100644
+index acda13d8..ed01e95a 100644
 --- a/kernel/core/init.c
 +++ b/kernel/core/init.c
 @@ -5,6 +5,9 @@
@@ -141,16 +141,15 @@ index 9be09872..68c5e933 100644
 +#include <linux/susfs.h>
 +#endif
  
+ #include "preinit/preinit.h"
  #include "policy/allowlist.h"
- #include "policy/app_profile.h"
-@@ -133,6 +136,10 @@ int __init kernelsu_init(void)
-         return -ENOSYS;
-     }
+@@ -138,6 +141,9 @@ int __init kernelsu_init(void)
  
+ 	ksu_init_symbol_resolver();
+ 	ksu_module_blacklist_init();
 +#ifdef CONFIG_KSU_SUSFS
 +	susfs_init();
 +#endif
-+
  	ksu_feature_init();
  
  	ksu_sulog_init();
@@ -389,7 +388,7 @@ index 275dde8d..ef519a18 100644
  
  	return 0;
 diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
-index 27f84e11..52f69fdf 100644
+index f6bd4da9..22a991d1 100644
 --- a/kernel/feature/sucompat.c
 +++ b/kernel/feature/sucompat.c
 @@ -22,6 +22,12 @@
@@ -405,7 +404,7 @@ index 27f84e11..52f69fdf 100644
  
  #include "objsec.h"
  
-@@ -244,6 +250,71 @@ long ksu_handle_execveat_sucompat_user(const char __user **filename_user, int or
+@@ -232,6 +238,71 @@ long ksu_handle_execveat_sucompat_user(const char __user **filename_user, int or
  			true, regs);
  }
  
@@ -477,7 +476,7 @@ index 27f84e11..52f69fdf 100644
  int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
  				 void *__never_use_argv, void *__never_use_envp,
  				 int *__never_use_flags)
-@@ -251,32 +322,68 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
+@@ -239,32 +310,68 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
  	struct filename *filename;
  	const char su[] = SU_PATH;
  	static const char ksud_path[] = KSUD_PATH;
@@ -761,20 +760,8 @@ index 3a3dfea8..d5ab0423 100644
 +#endif
  
  #endif
-diff --git a/kernel/infra/file_wrapper.c b/kernel/infra/file_wrapper.c
-index a14faafe..0c3caf34 100644
---- a/kernel/infra/file_wrapper.c
-+++ b/kernel/infra/file_wrapper.c
-@@ -43,6 +43,7 @@ static int ksu_wrapper_open(struct inode *ino, struct file *fp)
-         filp_close(orig_file, current->files);
-         return PTR_ERR(wrapper);
-     }
-+    fput(orig_file);
-     fp->private_data = wrapper;
-     const struct file_operations *new_fops = fops_get(&wrapper->ops);
-     replace_fops(fp, new_fops);
 diff --git a/kernel/manager/pkg_observer.c b/kernel/manager/pkg_observer.c
-index ac385a49..b6c6770d 100644
+index f0d01b29..bf997e30 100644
 --- a/kernel/manager/pkg_observer.c
 +++ b/kernel/manager/pkg_observer.c
 @@ -8,6 +8,9 @@
@@ -847,38 +834,6 @@ index ac385a49..b6c6770d 100644
  		}
  	}
  	/* Only /data/adb has a "ksud"; keep sucompat's view of it current. */
-@@ -89,21 +109,24 @@ static KSU_DECL_FSNOTIFY_OPS(ksu_handle_inode_event)
- 	return 0;
- }
- 
-+static void __maybe_unused m_free(struct fsnotify_mark *m)
-+{
-+	if (m) {
-+		kfree(m);
-+	}
-+}
-+
- static const struct fsnotify_ops ksu_ops = {
- #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
- 	.handle_inode_event = ksu_handle_inode_event,
- #else
- 	.handle_event = ksu_handle_inode_event,
- #endif
-+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
-+	.free_mark = m_free,
-+#endif
- };
- 
--static void __maybe_unused m_free(struct fsnotify_mark *m)
--{
--	if (m) {
--		kfree(m);
--	}
--}
--
- static int add_mark_on_inode(struct inode *inode, u32 mask,
- 			     struct fsnotify_mark **out)
- {
 diff --git a/kernel/manager/throne_tracker.h b/kernel/manager/throne_tracker.h
 index 3ca346c1..d26f9628 100644
 --- a/kernel/manager/throne_tracker.h
@@ -904,17 +859,24 @@ index 3ca346c1..d26f9628 100644
  
  #endif
 diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
-index c1d9d47b..5f448043 100644
+index 22f65a0b..a29f84a2 100644
 --- a/kernel/selinux/rules.c
 +++ b/kernel/selinux/rules.c
-@@ -58,17 +58,23 @@ extern int avc_ss_reset(struct selinux_avc *avc, u32 seqno);
+@@ -58,23 +58,27 @@ extern int avc_ss_reset(struct selinux_avc *avc, u32 seqno);
  // reset avc cache table, otherwise the new rules will not take effect if already denied
  static void reset_avc_cache()
  {
+-	#if defined(KSU_COMPAT_USE_SELINUX_STATE)
 +#ifdef CONFIG_KSU_SUSFS
 +	u32 seqno = 0;
-+#else
++#elif defined(KSU_COMPAT_USE_SELINUX_STATE)
  	u32 seqno = selinux_state.ss ? ++selinux_state.ss->latest_granting : 1;
+-	#else
++#else
+ 	/* 4.9: no selinux_state; use a monotonic local seqno for AVC/policyload notifications */
+ 	static u32 ksu_avc_seqno = 1;
+ 	u32 seqno = ++ksu_avc_seqno;
+-	#endif
 +#endif
  
  #if ((!defined(KSU_COMPAT_USE_SELINUX_STATE)) || \
@@ -933,7 +895,7 @@ index c1d9d47b..5f448043 100644
      selinux_status_update_policyload(&selinux_state, seqno);
  #endif
      selinux_xfrm_notify_policyload();
-@@ -225,6 +231,9 @@ void apply_kernelsu_rules()
+@@ -234,6 +238,9 @@ void apply_kernelsu_rules()
  	synchronize_rcu();
  	ksu_destroy_sepolicy(old_pol);
  
@@ -943,7 +905,7 @@ index c1d9d47b..5f448043 100644
  	reset_avc_cache();
  out_unlock:
  	mutex_unlock(&selinux_state.policy_mutex);
-@@ -283,6 +292,9 @@ do_stop_machine:
+@@ -271,6 +278,9 @@ do_stop_machine:
  
  out_reset_avc:
  	smp_mb();
@@ -953,7 +915,7 @@ index c1d9d47b..5f448043 100644
  	reset_avc_cache();
  #endif
  }
-@@ -649,6 +661,9 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
+@@ -637,6 +647,9 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
  	synchronize_rcu();
  	ksu_destroy_sepolicy(old_pol);
  
@@ -963,16 +925,16 @@ index c1d9d47b..5f448043 100644
  	reset_avc_cache();
  	ret = success_cmd_count;
  	goto out_unlock;
-@@ -810,6 +825,9 @@ out_done:
- 		goto out_free;
- 
- 	smp_mb();
+@@ -778,6 +791,9 @@ out_done:
+ 	 * rollback, so a partially failed batch still mutated the policydb and
+ 	 * a stale AVC cache would keep serving the pre-batch decisions.
+ 	 */
 +#ifdef CONFIG_KSU_SUSFS
 +	susfs_set_batch_sid();
 +#endif
  	reset_avc_cache();
- 	ret = success_cmd_count;
  
+ 	if (ret)
 diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
 index 258ca819..8ae2ab3f 100644
 --- a/kernel/selinux/selinux.c
@@ -1094,43 +1056,6 @@ index f9f1b757..08797e6d 100644
 +#endif
 +
  #endif
-diff --git a/kernel/selinux/sepolicy.c b/kernel/selinux/sepolicy.c
-index ecce5875..ba4c6480 100644
---- a/kernel/selinux/sepolicy.c
-+++ b/kernel/selinux/sepolicy.c
-@@ -790,6 +790,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
-         pr_err("add_type: alloc type_attr_map_array failed\n");
-         return false;
-     }
-+    db->type_attr_map_array = new_type_attr_map_array;
- 
-     struct type_datum **new_type_val_to_struct =
-         ksu_kvrealloc(db->type_val_to_struct,
-@@ -800,6 +801,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
-         pr_err("add_type: alloc type_val_to_struct failed\n");
-         return false;
-     }
-+    db->type_val_to_struct = new_type_val_to_struct;
- 
-     char **new_val_to_name_types =
-         ksu_kvrealloc(db->sym_val_to_name[SYM_TYPES], sizeof(char *) * value,
-@@ -808,15 +810,13 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
-         pr_err("add_type: alloc val_to_name failed\n");
-         return false;
-     }
-+    db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
- 
--    db->type_attr_map_array = new_type_attr_map_array;
-     ebitmap_init(&db->type_attr_map_array[value - 1]);
-     ebitmap_set_bit(&db->type_attr_map_array[value - 1], value - 1, 1);
- 
--    db->type_val_to_struct = new_type_val_to_struct;
-     db->type_val_to_struct[value - 1] = type;
- 
--    db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
-     db->sym_val_to_name[SYM_TYPES][value - 1] = key;
- 
-     int i;
 diff --git a/kernel/sulog/event.c b/kernel/sulog/event.c
 index 727de0ca..bb3abaaa 100644
 --- a/kernel/sulog/event.c
@@ -1166,10 +1091,10 @@ index 727de0ca..bb3abaaa 100644
  
          if (used >= dst_len - 1)
 diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
-index 12e19c52..4784091e 100644
+index 5f9cd7c8..b3dd3ed8 100644
 --- a/kernel/supercall/dispatch.c
 +++ b/kernel/supercall/dispatch.c
-@@ -5,6 +5,10 @@
+@@ -8,6 +8,10 @@
  #include <linux/uaccess.h>
  #include <linux/version.h>
  #include <linux/thread_info.h>
@@ -1180,7 +1105,7 @@ index 12e19c52..4784091e 100644
  
  #include "uapi/supercall.h"
  #include "supercall/internal.h"
-@@ -133,6 +137,9 @@ static int do_report_event(void __user *arg)
+@@ -139,6 +143,9 @@ static int do_report_event(void __user *arg)
  			} else {
  				pr_info("boot_complete triggered\n");
  				on_boot_completed();
@@ -1190,7 +1115,7 @@ index 12e19c52..4784091e 100644
  			}
  		}
  		break;
-@@ -530,6 +537,49 @@ static int do_manage_mark(void __user *arg)
+@@ -536,6 +543,49 @@ static int do_manage_mark(void __user *arg)
  		return -EFAULT;
  	}
  

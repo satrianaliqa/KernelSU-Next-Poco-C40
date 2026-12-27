@@ -9,7 +9,7 @@ Comprehensive guide for AI coding agents working on **`satrianaliqa/KernelSU-Nex
 - **Device**: POCO C40 (`frost`, `frost_id`, `frost_global`, `220333QPG`, `220333QPI`, `220333QL`, `frost_{eea,in,ru,tr,tw}`)
 - **SoC / Platform**: JLQ JR510 (ARM64)
 - **Base Kernel**: `MiCode/Xiaomi_Kernel_OpenSource` branch `frost-r-oss` @ `47cd8bd80c2c910ed35feadf16e41785fd114603` (Linux **5.4.242**)
-- **Root Stack**: **KernelSU-Next** (`KernelSU-Next/KernelSU-Next`, pinned commit `e3292239f3b8384cc52bdc6f23995d643271a7ce`, `33313`, **UAPI v5**, Manual Hook) + **SUSFS v2.4.0**
+- **Root Stack**: **KernelSU-Next** (`KernelSU-Next/KernelSU-Next`, pinned commit `aff55cb161b41be6668079b32db9b8609c7640fa`, `33337`, **UAPI v5**, Manual Hook) + **SUSFS v2.4.0**
 - **Toolchain**: AOSP `clang-r416183b` (Clang 12.0.5 + LLD 12.0.5, `LLVM=1 LLVM_IAS=1`, commit `54220fd601050b350b2af7adc913089ebf0e7aed`)
 - **Legacy History**: Old build-kit releases (`r1`–`r11`) are marked as Pre-release and archived at git tag `archive/build-kit-r11`.
 
