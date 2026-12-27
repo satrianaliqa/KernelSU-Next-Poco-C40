@@ -230,6 +230,7 @@ struct pmctl_msg *pmctrl_send_wait_ack_msg(unsigned int cmd, unsigned int id, un
 		memcpy(msg->data, data, sizeof(msg->data));
 
 	ack->status = SMD_EVENT_ERR;
+	atomic_set(&pmctrl->ack, 0);
 	ret = bridge_write(pmctrl->ch, (const char *)msg, sizeof(*msg));
 
 	while (1)
@@ -286,7 +287,7 @@ static void pmctrl_read_notify(void *priv, unsigned int flags)
 	{
 		atomic_set(&pmctrl->ack, 1);
 		/* wake_up implementation works as memory barrier */
-		wake_up_interruptible_sync(&pmctrl->wait);
+		wake_up(&pmctrl->wait);
 	}
 }
 
