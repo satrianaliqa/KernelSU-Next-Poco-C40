@@ -184,7 +184,7 @@ index 1c512bc..0d6b275 100644
  	}
  
 diff --git a/kernel/feature/adb_root.c b/kernel/feature/adb_root.c
-index 57ae797..1772d6f 100644
+index 57ae797..0ac9606 100644
 --- a/kernel/feature/adb_root.c
 +++ b/kernel/feature/adb_root.c
 @@ -8,6 +8,13 @@
@@ -201,7 +201,7 @@ index 57ae797..1772d6f 100644
  
  #include "adb_root.h"
  #include "arch.h"
-@@ -63,18 +70,22 @@ static long is_libadbroot_ok()
+@@ -63,20 +70,29 @@ static long is_libadbroot_ok()
      return ret;
  }
  
@@ -225,8 +225,15 @@ index 57ae797..1772d6f 100644
 +
      envp = (char __user **)untagged_addr((unsigned long)*envp_p);
  
++    if (stackp <= 128 + sizeof(kLdPreload) + sizeof(kLdLibraryPath) + 16)
++        return -EFAULT;
++    /* Reserve a 128-byte safety margin below current user SP. */
++    stackp -= 128;
++
      ld_preload_p = stackp = ALIGN_DOWN(stackp - sizeof(kLdPreload), 8);
-@@ -100,7 +111,7 @@ static long setup_ld_preload(struct pt_regs *regs, unsigned long *envp_p)
+     ret = copy_to_user(ld_preload_p, kLdPreload, sizeof(kLdPreload));
+     if (ret != 0) {
+@@ -100,7 +116,7 @@ static long setup_ld_preload(struct pt_regs *regs, unsigned long *envp_p)
          }
          tmp_env_p = tmp_env_p2;
          ret = copy_from_user(&tmp_env_p[env_count], envp + env_count * kPtrSize, kReadEnvBatch * kPtrSize);
@@ -235,7 +242,18 @@ index 57ae797..1772d6f 100644
              pr_warn("Access envp when adb_root_handle_execve failed: %ld\n", ret);
              ret = -EFAULT;
              goto out_release_env_p;
-@@ -156,6 +167,11 @@ out_release_env_p:
+@@ -137,6 +153,10 @@ static long setup_ld_preload(struct pt_regs *regs, unsigned long *envp_p)
+     tmp_env_p[env_count++] = 0;
+     total_size = env_count * kPtrSize;
+ 
++    if (stackp <= total_size) {
++        ret = -EFAULT;
++        goto out_release_env_p;
++    }
+     stackp -= total_size;
+     ret = copy_to_user(stackp, tmp_env_p, total_size);
+     if (ret != 0) {
+@@ -156,6 +176,11 @@ out_release_env_p:
      return ret;
  }
  
@@ -247,7 +265,7 @@ index 57ae797..1772d6f 100644
  static long do_ksu_adb_root_handle_execve(const char __user *filename_user,
  					  struct pt_regs *regs,
  					  unsigned long *envp_p)
-@@ -198,6 +214,42 @@ long ksu_adb_root_handle_execveat(struct pt_regs *regs)
+@@ -198,6 +223,45 @@ long ksu_adb_root_handle_execveat(struct pt_regs *regs)
      return 0;
  }
  
@@ -266,6 +284,9 @@ index 57ae797..1772d6f 100644
 +        return 0;
 +
 +    if (unlikely(is_libadbroot_ok() != 1))
++        return 0;
++
++    if (unlikely(!envp_user_ptr || !*envp_user_ptr))
 +        return 0;
 +
 +    ret = do_setup_ld_preload(current_user_stack_pointer(),
@@ -388,7 +409,7 @@ index 275dde8..ef519a1 100644
  
  	return 0;
 diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
-index f6bd4da..d2dfb36 100644
+index f6bd4da..b0fce68 100644
 --- a/kernel/feature/sucompat.c
 +++ b/kernel/feature/sucompat.c
 @@ -22,6 +22,12 @@
@@ -404,7 +425,35 @@ index f6bd4da..d2dfb36 100644
  
  #include "objsec.h"
  
-@@ -232,6 +238,83 @@ long ksu_handle_execveat_sucompat_user(const char __user **filename_user, int or
+@@ -96,9 +102,12 @@ int ksu_handle_faccessat(int *dfd, const char __user **filename_user,
+ 	strncpy_from_user_nofault(path, *filename_user, sizeof(path));
+ 
+ 	if (unlikely(!memcmp(path, su, sizeof(su)))) {
++		char __user *sh_path = sh_user_path();
++
+ 		ksu_compat_sulog('a');
+ 		pr_info("faccessat su->sh!\n");
+-		*filename_user = sh_user_path();
++		if (!IS_ERR_OR_NULL(sh_path))
++			*filename_user = sh_path;
+ 	}
+ 
+ 	return 0;
+@@ -126,9 +135,12 @@ int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags)
+ 	strncpy_from_user_nofault(path, *filename_user, sizeof(path));
+ 
+ 	if (unlikely(!memcmp(path, su, sizeof(su)))) {
++		char __user *sh_path = sh_user_path();
++
+ 		ksu_compat_sulog('s');
+ 		pr_info("newfstatat su->sh!\n");
+-		*filename_user = sh_user_path();
++		if (!IS_ERR_OR_NULL(sh_path))
++			*filename_user = sh_path;
+ 	}
+ 
+ 	return 0;
+@@ -232,6 +244,83 @@ long ksu_handle_execveat_sucompat_user(const char __user **filename_user, int or
  			true, regs);
  }
  
@@ -488,7 +537,7 @@ index f6bd4da..d2dfb36 100644
  int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
  				 void *__never_use_argv, void *__never_use_envp,
  				 int *__never_use_flags)
-@@ -239,32 +322,71 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
+@@ -239,32 +328,71 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
  	struct filename *filename;
  	const char su[] = SU_PATH;
  	static const char ksud_path[] = KSUD_PATH;
@@ -776,7 +825,7 @@ index 3a3dfea..d5ab042 100644
  
  #endif
 diff --git a/kernel/manager/pkg_observer.c b/kernel/manager/pkg_observer.c
-index f0d01b2..bf997e3 100644
+index f0d01b2..e7bf7cc 100644
 --- a/kernel/manager/pkg_observer.c
 +++ b/kernel/manager/pkg_observer.c
 @@ -8,6 +8,9 @@
@@ -789,27 +838,39 @@ index f0d01b2..bf997e3 100644
  #include "klog.h" // IWYU pragma: keep
  #include "throne_tracker.h"
  #include "runtime/ksud_boot.h"
-@@ -35,30 +38,47 @@ static struct fsnotify_group *g;
+@@ -35,30 +38,60 @@ static struct fsnotify_group *g;
   * other caller queues behind it. Defer to task_work, which runs before the
   * syscall returns to userspace.
   */
 +static atomic_t ksu_track_throne_pending = ATOMIC_INIT(0);
-+static bool ksu_track_throne_prune_only;
++static atomic_t ksu_track_throne_full_scan = ATOMIC_INIT(0);
++static atomic_t ksu_track_throne_rerun = ATOMIC_INIT(0);
 +
  static void ksu_track_throne_tw_func(struct callback_head *cb)
  {
-+	bool prune_only = xchg(&ksu_track_throne_prune_only, false);
++	int passes = 0;
 +
-+	atomic_set(&ksu_track_throne_pending, 0);
  	kfree(cb);
  	/* 4.14 kernel/exit.c runs exit_task_work() after exit_fs(). */
- 	if (current->flags & PF_EXITING)
+-	if (current->flags & PF_EXITING)
++	if (current->flags & PF_EXITING) {
++		atomic_set(&ksu_track_throne_pending, 0);
  		return;
 -	track_throne(false);
-+	track_throne(prune_only);
++	}
++
++	do {
++		bool full = atomic_xchg(&ksu_track_throne_full_scan, 0) != 0;
++
++		atomic_set(&ksu_track_throne_rerun, 0);
++		track_throne(!full);
 +#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-+	susfs_parse_priority_app_strings();
++		susfs_parse_priority_app_strings();
 +#endif
++		passes++;
++	} while (passes < 4 && atomic_xchg(&ksu_track_throne_rerun, 0));
++
++	atomic_set(&ksu_track_throne_pending, 0);
  }
  
 -static void ksu_defer_track_throne(void)
@@ -821,11 +882,13 @@ index f0d01b2..bf997e3 100644
  		return;
  
 -	cb = kzalloc(sizeof(*cb), GFP_KERNEL);
-+	if (prune_only)
-+		WRITE_ONCE(ksu_track_throne_prune_only, true);
++	if (!prune_only)
++		atomic_set(&ksu_track_throne_full_scan, 1);
 +
-+	if (atomic_cmpxchg(&ksu_track_throne_pending, 0, 1) != 0)
++	if (atomic_cmpxchg(&ksu_track_throne_pending, 0, 1) != 0) {
++		atomic_set(&ksu_track_throne_rerun, 1);
 +		return;
++	}
 +
 +	cb = kzalloc(sizeof(*cb), GFP_ATOMIC);
  	if (!cb) {
@@ -840,7 +903,7 @@ index f0d01b2..bf997e3 100644
  		kfree(cb);
  		pr_warn("defer track_throne: task_work_add failed, skipping event\n");
  	}
-@@ -75,7 +95,7 @@ static KSU_DECL_FSNOTIFY_OPS(ksu_handle_inode_event)
+@@ -75,7 +108,7 @@ static KSU_DECL_FSNOTIFY_OPS(ksu_handle_inode_event)
  	    !memcmp(ksu_fname_arg(file_name), "packages.list", 13)) {
  		if (mask & (FS_CREATE | FS_MOVED_TO)) {
  			pr_info("packages.list detected: %d\n", mask);
