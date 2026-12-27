@@ -220,7 +220,7 @@ jobs:
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Upload kernel build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pococ40-kernel-${{ steps.version.outputs.head_sha }}
           if-no-files-found: error
