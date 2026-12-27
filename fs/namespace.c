@@ -4351,9 +4351,12 @@ struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt) {
 	lock_mount_hash();
 	for (; mnt && mnt->mnt_parent && mnt != mnt->mnt_parent && mnt->mnt_id >= DEFAULT_KSU_MNT_ID; mnt = mnt->mnt_parent) { }
 	if (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
+		if (!vfsmnt || IS_ERR_OR_NULL(vfsmnt->mnt_root)) {
+			unlock_mount_hash();
+			return NULL;
+		}
 		mntget(vfsmnt);
-		if (vfsmnt && !IS_ERR_OR_NULL(vfsmnt->mnt_root))
-			dget(vfsmnt->mnt_root);
+		dget(vfsmnt->mnt_root);
 		unlock_mount_hash();
 		return vfsmnt;
 	}
