@@ -361,13 +361,17 @@ jobs:
             echo "${IMG_SHA}  Image.gz"
             echo "${UPDATER_SHA}  POCO-C40-Smart-Kernel-Updater.zip"
             echo "${APK_STD_SHA}  ${APK_STD_NAME}"
-            [ -n "$SPOOF_SHA_LINE" ] && echo "$SPOOF_SHA_LINE"
+            if [ -n "$SPOOF_SHA_LINE" ]; then
+              echo "$SPOOF_SHA_LINE"
+            fi
           } > out/SHA256SUMS.txt
           RELEASE_FILES+=("out/SHA256SUMS.txt")
-          [ -n "$ATTEST_ARGS" ] && RELEASE_FILES+=("$ATTEST_ARGS")
+          if [ -n "$ATTEST_ARGS" ]; then
+            RELEASE_FILES+=("$ATTEST_ARGS")
+          fi
 
           if [ -n "${PREV_TAG:-}" ]; then
-            WHATS_NEW="$(git log --no-merges --pretty=format:'- %s (`%h`)' "${PREV_TAG}..HEAD" | head -n 30)"
+            WHATS_NEW="$(git log -n 30 --no-merges --pretty=format:'- %s (`%h`)' "${PREV_TAG}..HEAD")"
             [ -n "$WHATS_NEW" ] || WHATS_NEW="- Maintenance rebuild of \`${SHORT_SHA}\`."
           else
             WHATS_NEW="$(printf '%s\n' \
