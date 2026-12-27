@@ -19,9 +19,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
+          ref: dev
+          persist-credentials: false
           sparse-checkout: |
             .github/workflows/kernel-build.yml
             ci/check-kernel-source.sh
+            include/linux/susfs.h
           sparse-checkout-cone-mode: false
 
       - name: Check KernelSU-Next, SUSFS, and Xiaomi frost-r-oss upstreams
@@ -31,45 +34,87 @@ jobs:
           set -euo pipefail
 
           REPO="${GITHUB_REPOSITORY}"
-          PINNED_KSUN="$(grep -oE 'KSU_COMMIT="[0-9a-f]{40}"' ci/check-kernel-source.sh | head -n 1 | cut -d'"' -f2 || true)"
+          PINNED_KSUN="$(grep -oE '^KSU_COMMIT="[0-9a-f]{40}"' ci/check-kernel-source.sh | head -n 1 | cut -d'"' -f2 || true)"
+          if [[ ! "${PINNED_KSUN}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Failed to extract valid 40-hex KSU_COMMIT from ci/check-kernel-source.sh" >&2
+            exit 1
+          fi
+
+          LOCAL_SUSFS_VER="$(grep -E '^#define SUSFS_VERSION ' include/linux/susfs.h | cut -d'"' -f2 || true)"
+          UPSTREAM_SUSFS_VER="$(curl -fsSL --connect-timeout 10 --max-time 20 \
+            https://gitlab.com/simonpunk/susfs4ksu/-/raw/kernel-5.4/kernel_patches/include/linux/susfs.h 2>/dev/null \
+            | grep -E '^#define SUSFS_VERSION ' | cut -d'"' -f2 || true)"
+
           LATEST_KSUN_LEGACY="$(git ls-remote https://github.com/KernelSU-Next/KernelSU-Next.git refs/heads/legacy | awk '{print $1}' || true)"
           LATEST_KSUN_TAG="$(gh api repos/KernelSU-Next/KernelSU-Next/releases/latest --jq '.tag_name' 2>/dev/null || echo "unknown")"
           LATEST_SUSFS="$(git ls-remote https://gitlab.com/simonpunk/susfs4ksu.git refs/heads/kernel-5.4 | awk '{print $1}' || true)"
           LATEST_XIAOMI="$(git ls-remote https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git refs/heads/frost-r-oss | awk '{print $1}' || true)"
 
-          echo "Pinned KernelSU-Next : ${PINNED_KSUN:-unknown}"
+          echo "Pinned KernelSU-Next : ${PINNED_KSUN}"
           echo "Latest KSU-N legacy  : ${LATEST_KSUN_LEGACY:-unknown} (release: ${LATEST_KSUN_TAG})"
-          echo "Latest SUSFS 5.4     : ${LATEST_SUSFS:-unknown}"
+          echo "Local SUSFS version  : ${LOCAL_SUSFS_VER:-unknown}"
+          echo "Upstream SUSFS ver   : ${UPSTREAM_SUSFS_VER:-unknown} (HEAD: ${LATEST_SUSFS:-unknown})"
           echo "Latest frost-r-oss   : ${LATEST_XIAOMI:-unknown}"
 
           create_issue_if_missing() {
-            local title="$1"
-            local body="$2"
+            local dedup_prefix="$1"
+            local title="$2"
+            local body="$3"
             local existing
-            existing="$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number --jq 'length')"
+            existing="$(gh issue list --repo "$REPO" --state open --search "\"$dedup_prefix\" in:title" --json number --jq 'length')"
             if [ "$existing" -eq 0 ]; then
               gh issue create --repo "$REPO" --title "$title" --body "$body"
               echo "Created issue: $title"
             else
-              echo "Issue already open: $title"
+              echo "Issue already open matching '$dedup_prefix'; skipping: $title"
             fi
           }
 
-          if [ -n "${PINNED_KSUN:-}" ] && [ -n "${LATEST_KSUN_LEGACY:-}" ] && [ "$PINNED_KSUN" != "$LATEST_KSUN_LEGACY" ]; then
+          if [ -n "${LATEST_KSUN_LEGACY:-}" ] && [ "$PINNED_KSUN" != "$LATEST_KSUN_LEGACY" ]; then
             SHORT_NEW="${LATEST_KSUN_LEGACY:0:8}"
             SHORT_OLD="${PINNED_KSUN:0:8}"
+            read -r -d '' KSUN_BODY <<EOF || true
+          New upstream commit detected on **KernelSU-Next/KernelSU-Next** (\`legacy\`).
+
+          - Pinned in \`ci/check-kernel-source.sh\`: \`${PINNED_KSUN}\` (\`${SHORT_OLD}\`)
+          - Latest \`legacy\` HEAD: \`${LATEST_KSUN_LEGACY}\` (\`${SHORT_NEW}\`)
+          - Latest release tag: \`${LATEST_KSUN_TAG}\`
+
+          Please review changes and test on branch \`dev\` before syncing to \`main\`.
+          EOF
             create_issue_if_missing \
+              "[upstream] KernelSU-Next legacy update available" \
               "[upstream] KernelSU-Next legacy update available: ${SHORT_NEW} (${LATEST_KSUN_TAG})" \
-              "New upstream commit detected on **KernelSU-Next/KernelSU-Next** (\`legacy\`).\n\n- Pinned in \`ci/check-kernel-source.sh\` & \`kernel-build.yml\`: \`${PINNED_KSUN}\` (\`${SHORT_OLD}\`)\n- Latest \`legacy\` HEAD: \`${LATEST_KSUN_LEGACY}\` (\`${SHORT_NEW}\`)\n- Latest release tag: \`${LATEST_KSUN_TAG}\`\n\nPlease review changes and test on branch \`dev\` before syncing to \`main\`."
+              "$KSUN_BODY"
+          fi
+
+          if [ -n "${LOCAL_SUSFS_VER:-}" ] && [ -n "${UPSTREAM_SUSFS_VER:-}" ] && [ "$LOCAL_SUSFS_VER" != "$UPSTREAM_SUSFS_VER" ]; then
+            read -r -d '' SUSFS_BODY <<EOF || true
+          New **SUSFS** version detected on \`simonpunk/susfs4ksu\` (\`kernel-5.4\`).
+
+          - Local \`include/linux/susfs.h\`: \`${LOCAL_SUSFS_VER}\`
+          - Upstream \`kernel-5.4\`: \`${UPSTREAM_SUSFS_VER}\` (HEAD \`${LATEST_SUSFS:-unknown}\`)
+
+          Please review upstream patches and test on branch \`dev\` before syncing to \`main\`.
+          EOF
+            create_issue_if_missing \
+              "[upstream] SUSFS kernel-5.4 update available" \
+              "[upstream] SUSFS kernel-5.4 update available: ${UPSTREAM_SUSFS_VER}" \
+              "$SUSFS_BODY"
           fi
 
           if [ -n "${LATEST_XIAOMI:-}" ] && [ "$LATEST_XIAOMI" != "47cd8bd80c2c910ed35feadf16e41785fd114603" ]; then
             SHORT_XIAOMI="${LATEST_XIAOMI:0:8}"
-            create_issue_if_missing \
-              "[upstream] Xiaomi frost-r-oss updated: ${SHORT_XIAOMI}" \
-              "New upstream commit detected in **MiCode/Xiaomi_Kernel_OpenSource** (\`frost-r-oss\`).\n\n- Current base: \`47cd8bd80c2c910ed35feadf16e41785fd114603\`\n- Latest HEAD: \`${LATEST_XIAOMI}\`\n\nPlease review changes before cherry-picking into \`dev\`."
-          fi
+            read -r -d '' XIAOMI_BODY <<EOF || true
+          New upstream commit detected in **MiCode/Xiaomi_Kernel_OpenSource** (\`frost-r-oss\`).
 
-          if [ -n "${LATEST_SUSFS:-}" ]; then
-            echo "SUSFS kernel-5.4 HEAD: ${LATEST_SUSFS}"
+          - Current base: \`47cd8bd80c2c910ed35feadf16e41785fd114603\`
+          - Latest HEAD: \`${LATEST_XIAOMI}\`
+
+          Please review changes before cherry-picking into \`dev\`.
+          EOF
+            create_issue_if_missing \
+              "[upstream] Xiaomi frost-r-oss updated" \
+              "[upstream] Xiaomi frost-r-oss updated: ${SHORT_XIAOMI}" \
+              "$XIAOMI_BODY"
           fi
