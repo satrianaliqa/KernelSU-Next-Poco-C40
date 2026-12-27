@@ -1343,7 +1343,7 @@ static int check_version(const struct load_info *info,
 	return 1;
 
 bad_version:
-	pr_warn("%s: disagrees about version of symbol %s (ignored)\n",
+	pr_debug("%s: disagrees about version of symbol %s (ignored)\n",
 	       info->name, symname);
 	return 1;
 }
@@ -3271,7 +3271,7 @@ static int check_modinfo(struct module *mod, struct load_info *info, int flags)
 		if (err)
 			return err;
 	} else if (!same_magic(modmagic, vermagic, info->index.vers)) {
-		pr_warn("%s: version magic '%s' should be '%s' (ignored)\n",
+		pr_debug("%s: version magic '%s' should be '%s' (ignored)\n",
 		        info->name, modmagic, vermagic);
 	}
 
