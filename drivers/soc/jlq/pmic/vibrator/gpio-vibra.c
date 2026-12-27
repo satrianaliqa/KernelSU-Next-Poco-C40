@@ -261,11 +261,16 @@ static void jlq_vib_brightness_set(struct led_classdev *cdev,
 static int vibrator_panic_notifier(struct notifier_block *nb,
 	unsigned long action, void *p)
 {
+	struct gpio_vibrator *vib = READ_ONCE(g_gpio_vib);
+
+	if (!vib || !vib->gpio || gpiod_cansleep(vib->gpio))
+		return NOTIFY_DONE;
+
 	pr_info("play vibrator when system panic.\n");
 
-	gpio_vibrator_start(g_gpio_vib);
+	gpiod_set_value(vib->gpio, 1);
 	mdelay(100);
-	gpio_vibrator_stop(g_gpio_vib);
+	gpiod_set_value(vib->gpio, 0);
 
 	return NOTIFY_DONE;
 }
@@ -364,10 +369,11 @@ static int __maybe_unused gpio_vibrator_suspend(struct device *dev)
 	struct gpio_vibrator *vibrator = platform_get_drvdata(pdev);
 
 	cancel_work_sync(&vibrator->play_work);
+	hrtimer_cancel(&vibrator->stop_timer);
+	cancel_work_sync(&vibrator->vib_work);
 	if (vibrator->running)
 		gpio_vibrator_stop(vibrator);
 
-	cancel_work_sync(&vibrator->vib_work);
 	jlq_vib_ldo_enable(vibrator, false);
 	return 0;
 }
@@ -394,8 +400,29 @@ static const struct of_device_id gpio_vibra_dt_match_table[] = {
 MODULE_DEVICE_TABLE(of, gpio_vibra_dt_match_table);
 #endif
 
+static int gpio_vibrator_remove(struct platform_device *pdev)
+{
+	struct gpio_vibrator *vibrator = platform_get_drvdata(pdev);
+	int i;
+
+	atomic_notifier_chain_unregister(&panic_notifier_list, &force_vibrator_nb);
+	WRITE_ONCE(g_gpio_vib, NULL);
+
+	for (i = ARRAY_SIZE(jlq_vib_attrs) - 1; i >= 0; i--)
+		sysfs_remove_file(&vibrator->cdev.dev->kobj,
+				&jlq_vib_attrs[i].attr);
+
+	hrtimer_cancel(&vibrator->stop_timer);
+	cancel_work_sync(&vibrator->play_work);
+	cancel_work_sync(&vibrator->vib_work);
+	gpio_vibrator_stop(vibrator);
+
+	return 0;
+}
+
 static struct platform_driver gpio_vibrator_driver = {
 	.probe	= gpio_vibrator_probe,
+	.remove	= gpio_vibrator_remove,
 	.driver	= {
 		.name	= "gpio-vibrator",
 		.pm	= &gpio_vibrator_pm_ops,
