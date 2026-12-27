@@ -30,6 +30,7 @@ ATTEMPTS_FILE="$STATE_DIR/attempts"
 FAILED_FILE="$STATE_DIR/failed_versions"
 LAST_CHECK_FILE="$STATE_DIR/last_check"
 JSON_CACHE="$STATE_DIR/latest_release.json"
+AUTO_REBOOT_TWRP_FILE="$STATE_DIR/auto_reboot_twrp"
 
 # Timing & Safety Thresholds
 CHECK_INTERVAL=86400          # Cek GitHub API setiap 24 jam (detik)
@@ -40,6 +41,7 @@ BATTERY_MIN_CHARGING=30       # Minimal 30% jika sedang charge
 TEMP_MAX_DECIC=380            # Suhu maksimal baterai 38.0°C (380 = 38.0°C)
 MAX_ATTEMPTS=2                # Maksimal percobaan flash untuk 1 versi yang sama
 LOG_MAX_BYTES=262144          # Rotasi log sederhana (~256 KB)
+DEFAULT_AUTO_REBOOT_TWRP=0    # Default 0: TWRP 3.7.0 frost A/B tidak auto-run ORS saat reboot recovery
 
 # ==============================================================================
 # Helper Functions
@@ -259,14 +261,34 @@ get_running_kernel_id() {
 # ==============================================================================
 
 verify_after_boot() {
-    local ver
+    local ver tag_ver asset_name matched
     ver="$(read_file "$VERIFY_FILE")"
     [ -z "$ver" ] && return 0
 
-    log "[VERIFY] Sistem berhasil boot setelah flash versi: $ver (kernel: $(uname -r), slot: $(getprop ro.boot.slot_suffix 2>/dev/null))"
-    write_file "$INSTALLED_FILE" "$ver"
-    rm -f "$VERIFY_FILE" "$PENDING_FILE" "$ATTEMPTS_FILE"
-    log "[VERIFY] Ditandai terpasang: $ver"
+    tag_ver="${ver%%:*}"
+    tag_ver="${tag_ver#v}"
+    asset_name="${ver#*:}"
+
+    get_running_kernel_id
+    matched=0
+    if [ -n "$RUNNING_VER" ] && [ -n "$RUNNING_SHA" ] && [ "$RUNNING_VER" = "$tag_ver" ]; then
+        case "$asset_name" in
+            *"-${RUNNING_SHA}-"*) matched=1 ;;
+        esac
+    fi
+
+    if [ "$matched" -eq 1 ] && [ ! -f "$ZIP" ] && [ -f "$DONE_ZIP" ]; then
+        log "[VERIFY] Sistem berhasil boot ke versi $ver (kernel: $RUNNING_VER/$RUNNING_SHA, slot: $(getprop ro.boot.slot_suffix 2>/dev/null))"
+        write_file "$INSTALLED_FILE" "$ver"
+        rm -f "$VERIFY_FILE" "$PENDING_FILE" "$ATTEMPTS_FILE"
+        log "[VERIFY] Ditandai terpasang: $ver"
+    else
+        local zip_exists done_exists
+        if [ -f "$ZIP" ]; then zip_exists="yes"; else zip_exists="no"; fi
+        if [ -f "$DONE_ZIP" ]; then done_exists="yes"; else done_exists="no"; fi
+        log "[VERIFY] Verifikasi boot GAGAL untuk $ver (aktif: ${RUNNING_VER:-unknown}/${RUNNING_SHA:-unknown}, zip_exists=$zip_exists, done_exists=$done_exists). PENDING_FILE dipertahankan."
+        rm -f "$VERIFY_FILE"
+    fi
 }
 
 # ==============================================================================
@@ -352,23 +374,56 @@ check_and_download() {
         return 1
     fi
 
-    # Verifikasi SHA-256 terhadap SHA256SUMS.txt jika tersedia
-    if [ -n "$sums_url" ]; then
-        if curl -fsSL --connect-timeout 15 --max-time 30 \
-            -H "User-Agent: $UA" "$sums_url" -o "$SUMS_FILE" 2>/dev/null; then
-            local expected_sha actual_sha
-            expected_sha="$(awk -v f="$asset_name" '$2 == f { print $1; exit }' "$SUMS_FILE")"
-            actual_sha="$(calc_sha256 "$ZIP_PART")"
-            if [ -n "$expected_sha" ] && [ -n "$actual_sha" ]; then
-                if [ "$expected_sha" != "$actual_sha" ]; then
-                    log "[VERIFY] SHA-256 TIDAK COCOK! Expected=$expected_sha Got=$actual_sha"
-                    rm -f "$ZIP_PART" "$SUMS_FILE"
-                    return 1
-                fi
-                log "[VERIFY] SHA-256 cocok ($actual_sha)."
-            fi
-        fi
+    # Verifikasi SHA-256 fail-closed terhadap SHA256SUMS.txt
+    if [ -z "$sums_url" ]; then
+        log "[VERIFY] SHA256SUMS.txt tidak ditemukan pada release; batal (fail-closed)."
+        rm -f "$ZIP_PART" "$SUMS_FILE"
+        return 1
     fi
+
+    if ! curl -fsSL --connect-timeout 15 --max-time 30 \
+        -H "User-Agent: $UA" "$sums_url" -o "$SUMS_FILE" 2>/dev/null; then
+        log "[VERIFY] Gagal mengunduh SHA256SUMS.txt; batal (fail-closed)."
+        rm -f "$ZIP_PART" "$SUMS_FILE"
+        return 1
+    fi
+
+    local expected_sha actual_sha
+    expected_sha="$(awk -v f="$asset_name" '{ sub(/\r$/, ""); sub(/^\*/, "", $2); if ($2 == f) { print $1; exit } }' "$SUMS_FILE" | tr 'A-F' 'a-f')"
+    actual_sha="$(calc_sha256 "$ZIP_PART" | tr 'A-F' 'a-f')"
+
+    if [ -z "$expected_sha" ] || [ "${#expected_sha}" -ne 64 ]; then
+        log "[VERIFY] Hash SHA-256 untuk $asset_name tidak valid/tidak ada di SHA256SUMS.txt; batal (fail-closed)."
+        rm -f "$ZIP_PART" "$SUMS_FILE"
+        return 1
+    fi
+    case "$expected_sha" in
+        *[!0-9a-f]*)
+            log "[VERIFY] Format SHA-256 expected tidak valid; batal (fail-closed)."
+            rm -f "$ZIP_PART" "$SUMS_FILE"
+            return 1
+            ;;
+    esac
+
+    if [ -z "$actual_sha" ] || [ "${#actual_sha}" -ne 64 ]; then
+        log "[VERIFY] Gagal menghitung SHA-256 file unduhan; batal (fail-closed)."
+        rm -f "$ZIP_PART" "$SUMS_FILE"
+        return 1
+    fi
+    case "$actual_sha" in
+        *[!0-9a-f]*)
+            log "[VERIFY] Format SHA-256 actual tidak valid; batal (fail-closed)."
+            rm -f "$ZIP_PART" "$SUMS_FILE"
+            return 1
+            ;;
+    esac
+
+    if [ "$expected_sha" != "$actual_sha" ]; then
+        log "[VERIFY] SHA-256 TIDAK COCOK! Expected=$expected_sha Got=$actual_sha"
+        rm -f "$ZIP_PART" "$SUMS_FILE"
+        return 1
+    fi
+    log "[VERIFY] SHA-256 cocok ($actual_sha)."
 
     if ! verify_zip "$ZIP_PART"; then
         log "[VERIFY] File zip korup (unzip -t gagal)."
@@ -493,26 +548,29 @@ execute_flash() {
             rm -f "$PENDING_FILE" "$ATTEMPTS_FILE"
             return 1
         fi
-        attempts=$((attempts + 1))
-        write_file "$ATTEMPTS_FILE" "$attempts"
-        write_file "$VERIFY_FILE" "$pending"
     fi
 
     log "[FLASH] Menyiapkan OpenRecoveryScript ($mode, slot=$(getprop ro.boot.slot_suffix 2>/dev/null)) untuk: ${pending:-manual update.zip}"
 
-    mkdir -p /cache/recovery
-    cat << EOF > "$ORS"
+    if ! (
+        mkdir -p /cache/recovery &&
+        cat << EOF > "$ORS" &&
 install $ZIP
 cmd mv $ZIP $DONE_ZIP
 cmd sync
 cmd sleep 3
 reboot system
 EOF
-    chmod 644 "$ORS"
-
-    if [ $? -ne 0 ]; then
+        chmod 644 "$ORS"
+    ); then
         log "[FLASH] Gagal menulis $ORS"
         return 1
+    fi
+
+    if [ "$mode" = "auto" ] && [ -n "$pending" ]; then
+        attempts=$((attempts + 1))
+        write_file "$ATTEMPTS_FILE" "$attempts"
+        write_file "$VERIFY_FILE" "$pending"
     fi
 
     sync
@@ -548,6 +606,10 @@ show_status() {
     echo "Pending ver   : ${pending:-<tidak ada>}"
     echo "Verifying ver : ${verifying:-<tidak ada>}"
     echo "Attempts      : ${attempts:-0}/$MAX_ATTEMPTS"
+    local auto_reboot
+    auto_reboot="$(read_file "$AUTO_REBOOT_TWRP_FILE")"
+    [ -z "$auto_reboot" ] && auto_reboot="$DEFAULT_AUTO_REBOOT_TWRP"
+    echo "Auto reboot   : $auto_reboot (0=manual TWRP, 1=auto-reboot ORS)"
     echo "Last check    : ${last_check:-<belum pernah>}"
     if is_daemon_pid_alive "$pid"; then
         echo "Daemon        : RUNNING (PID $pid)"
@@ -617,6 +679,7 @@ run_daemon() {
     verify_after_boot
 
     local screen_off_since=0
+    local last_logged_pending=""
 
     while true; do
         local now last_check elapsed
@@ -635,6 +698,21 @@ run_daemon() {
         fi
 
         if [ -f "$PENDING_FILE" ] && [ -f "$ZIP" ]; then
+            local pending_ver auto_reboot
+            pending_ver="$(read_file "$PENDING_FILE")"
+            auto_reboot="$(read_file "$AUTO_REBOOT_TWRP_FILE")"
+            [ -z "$auto_reboot" ] && auto_reboot="$DEFAULT_AUTO_REBOOT_TWRP"
+
+            if [ "$auto_reboot" != "1" ]; then
+                screen_off_since=0
+                if [ "$pending_ver" != "$last_logged_pending" ]; then
+                    log "[READY] Update terverifikasi ($pending_ver) siap di $ZIP. Auto-reboot TWRP dimatikan (default frost); flash manual via TWRP atau aktifkan: echo 1 > $AUTO_REBOOT_TWRP_FILE"
+                    last_logged_pending="$pending_ver"
+                fi
+                sleep 300
+                continue
+            fi
+
             if is_screen_off; then
                 [ "$screen_off_since" -eq 0 ] && screen_off_since="$now"
             else
@@ -652,6 +730,7 @@ run_daemon() {
             sleep "$GATE_INTERVAL"
         else
             screen_off_since=0
+            last_logged_pending=""
             sleep 300
         fi
     done
