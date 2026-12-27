@@ -42,3 +42,16 @@ CONFIG_CRYPTO_LZ4HC=y
 
 # Retain full early-boot kernel diagnostics (512 KB ring buffer vs 128 KB stock)
 CONFIG_LOG_BUF_SHIFT=19
+
+# KABI-safe performance & memory optimizations
+# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set
+# CONFIG_JLQ_ISR_MONITOR is not set
+# CONFIG_MMC_SDHCI_JLQ_DBG is not set
+# CONFIG_MMC_TEST is not set
+# CONFIG_MIUI_ZRAM_MEMORY_TRACKING is not set
+# CONFIG_BALANCE_ANON_FILE_RECLAIM is not set
+# CONFIG_IKHEADERS is not set
+# CONFIG_HARDENED_USERCOPY_PAGESPAN is not set
+# CONFIG_CPU_DCSTAT_JR510 is not set
+CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
+# CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE is not set
