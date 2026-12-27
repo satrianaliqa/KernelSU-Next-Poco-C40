@@ -262,7 +262,6 @@ static int32_t sd7601_read_byte(struct sd7601_chip *chip, uint8_t reg, uint8_t *
 	int32_t ret = 0;
 	int32_t i = 0;
 
-	pm_stay_awake(chip->dev);
 	mutex_lock(&chip->i2c_rw_lock);
 	if (time_is_after_eq_jiffies(chip->last_update + SD7601_IIC_LOCK_TIMEOUT))
 		udelay(200);
@@ -279,7 +278,6 @@ static int32_t sd7601_read_byte(struct sd7601_chip *chip, uint8_t reg, uint8_t *
 	}
 	chip->last_update = jiffies;
 	mutex_unlock(&chip->i2c_rw_lock);
-	pm_relax(chip->dev);
 
 	if (i >= 4) {
 		*data = 0;
@@ -296,7 +294,6 @@ static int32_t sd7601_write_byte(
 	int32_t ret = 0;
 	int32_t i = 0;
 //	sd7601_dbg("%s: reg[0x%02X]  val[0x%02x]\n", __func__, reg, val);
-	pm_stay_awake(chip->dev);
 	mutex_lock(&chip->i2c_rw_lock);
 	if (time_is_after_eq_jiffies(chip->last_update + SD7601_IIC_LOCK_TIMEOUT))
 		udelay(200);
@@ -313,7 +310,6 @@ static int32_t sd7601_write_byte(
 	}
 	chip->last_update = jiffies;
 	mutex_unlock(&chip->i2c_rw_lock);
-	pm_relax(chip->dev);
 	return (i >= 4) ? -1 : 0;
 }
 static int32_t sd7601_update(
@@ -1300,7 +1296,7 @@ static int sd7601_bc12_en_kthread(void *data)
 	int ret = 0;
 	struct sd7601_chip *chip = data;
 	while (1) {
-		wait_event(chip->bc12_en_req,
+		wait_event_idle(chip->bc12_en_req,
 			atomic_read(&chip->bc12_en_req_cnt) > 0 || kthread_should_stop());
 
 		if (atomic_read(&chip->bc12_en_req_cnt) <= 0 && kthread_should_stop()) {
@@ -3238,7 +3234,7 @@ static int32_t sd7601_power_init(struct sd7601_chip *chip)
 static int32_t sd7601_regulator_init(struct sd7601_chip *chip)
 {
 	struct regulator_dev *rdev;
-	struct regulator_config config;
+	struct regulator_config config = {};
 
 	config.dev = chip->dev;
 	config.driver_data = chip;
@@ -3452,12 +3448,13 @@ static int32_t sd7601_driver_probe(
 	return 0;
 
 err_create_file:
-err_process_irq:
 	if (chip->irq >= 0)
 		disable_irq(chip->irq);
 	if (-1 != chip->irq_gpio)
 		devm_gpio_free(chip->dev, chip->irq_gpio);
 err_register_irq:
+err_process_irq:
+	unregister_reboot_notifier(&chip->reboot_nb);
 err_power:
 	cancel_delayed_work_sync(&chip->psy_dwork);
 	if (chip->psy)
@@ -3465,6 +3462,7 @@ err_power:
 #ifdef TRIGGER_CHARGE_TYPE_DETECTION
 	kthread_stop(chip->bc12_en_kthread);
 	cancel_delayed_work_sync(&chip->hvdcp_work);
+	cancel_delayed_work_sync(&chip->unkown_type_work);
 err_kthread_run:
 #endif
 	mutex_destroy(&chip->bc12_lock);
@@ -3516,6 +3514,9 @@ static int32_t sd7601_driver_remove(struct i2c_client *client)
 {
 	struct sd7601_chip *chip = i2c_get_clientdata(client);
 
+	device_remove_file(&client->dev, &dev_attr_registers);
+	unregister_reboot_notifier(&chip->reboot_nb);
+
 	if (chip->irq >= 0)
 		disable_irq(chip->irq);
 	if (-1 != chip->irq_gpio)
@@ -3531,6 +3532,8 @@ static int32_t sd7601_driver_remove(struct i2c_client *client)
 
 #ifdef TRIGGER_CHARGE_TYPE_DETECTION
 		kthread_stop(chip->bc12_en_kthread);
+		cancel_delayed_work_sync(&chip->hvdcp_work);
+		cancel_delayed_work_sync(&chip->unkown_type_work);
 #endif
 		mutex_destroy(&chip->bc12_lock);
 	}
@@ -3561,6 +3564,7 @@ static const struct i2c_device_id sd7601_i2c_id[] = {
 	{"sd7601",   0},
 	{"sd7601d",  1},
 	{"sd7601ad", 2},
+	{},
 };
 
 static struct i2c_driver sd7601_driver = {

@@ -130,6 +130,9 @@ static ssize_t icnss_sysfs_store(struct kobject *kobj,
 {
 	struct icnss_priv *priv = icnss_get_plat_priv();
 
+	if (!priv)
+		return -ENODEV;
+
 	atomic_set(&priv->is_shutdown, true);
 	icnss_pr_dbg("Received shutdown indication");
 	return count;
@@ -755,29 +758,34 @@ static void icnss_probe_retry_work_fn(struct work_struct *work)
 static void icnss_schedule_probe_retry(struct icnss_priv *priv, int err)
 {
 	int max_retries;
+	int *retry_cnt;
 	unsigned long delay_ms;
 
 	if (!priv->ops || test_bit(ICNSS_DRIVER_PROBED, &priv->state) ||
-	    test_bit(ICNSS_FW_DOWN, &priv->state))
+	    test_bit(ICNSS_FW_DOWN, &priv->state) ||
+	    test_bit(ICNSS_REMOVING, &priv->state) ||
+	    test_bit(ICNSS_PM_SUSPEND, &priv->state))
 		return;
 
 	if (err == -EPROBE_DEFER) {
 		max_retries = ICNSS_PROBE_RETRY_MAX;
 		delay_ms = ICNSS_PROBE_RETRY_MS;
+		retry_cnt = &priv->probe_retry_cnt;
 	} else {
 		max_retries = ICNSS_PROBE_IO_RETRY_MAX;
 		delay_ms = ICNSS_PROBE_IO_RETRY_MS;
+		retry_cnt = &priv->probe_io_retry_cnt;
 	}
 
-	if (priv->probe_retry_cnt >= max_retries) {
+	if (*retry_cnt >= max_retries) {
 		icnss_pr_err("Exceeded max probe retries (%d/%d, err=%d)\n",
-			     priv->probe_retry_cnt, max_retries, err);
+			     *retry_cnt, max_retries, err);
 		return;
 	}
 
-	priv->probe_retry_cnt++;
+	(*retry_cnt)++;
 	icnss_pr_info("Scheduling driver probe retry %d/%d in %lums (err=%d)\n",
-		      priv->probe_retry_cnt, max_retries, delay_ms, err);
+		      *retry_cnt, max_retries, delay_ms, err);
 	schedule_delayed_work(&priv->probe_retry_work,
 			      msecs_to_jiffies(delay_ms));
 }
@@ -795,7 +803,11 @@ static int icnss_call_driver_probe(struct icnss_priv *priv)
 
 	icnss_pr_dbg("Calling driver probe state: 0x%lx\n", priv->state);
 
-	icnss_hw_power_on(priv);
+	ret = icnss_hw_power_on(priv);
+	if (ret) {
+		icnss_schedule_probe_retry(priv, ret);
+		return ret;
+	}
 
 	icnss_block_shutdown(true);
 	while (probe_cnt < ICNSS_MAX_PROBE_CNT) {
@@ -814,6 +826,7 @@ static int icnss_call_driver_probe(struct icnss_priv *priv)
 	icnss_block_shutdown(false);
 	set_bit(ICNSS_DRIVER_PROBED, &priv->state);
 	priv->probe_retry_cnt = 0;
+	priv->probe_io_retry_cnt = 0;
 
 	return 0;
 
@@ -910,6 +923,9 @@ static int icnss_driver_event_fw_ready_ind(struct icnss_priv *priv, void *data)
 	set_bit(ICNSS_FW_READY, &priv->state);
 	clear_bit(ICNSS_MODE_ON, &priv->state);
 	atomic_set(&priv->soc_wake_ref_count, 0);
+	cancel_delayed_work(&priv->probe_retry_work);
+	priv->probe_retry_cnt = 0;
+	priv->probe_io_retry_cnt = 0;
 
 	if (priv->device_id == WCN6750_DEVICE_ID)
 		icnss_free_qdss_mem(priv);
@@ -1211,7 +1227,9 @@ static int icnss_driver_event_register_driver(struct icnss_priv *priv,
 		return -EEXIST;
 
 	priv->ops = data;
+	cancel_delayed_work(&priv->probe_retry_work);
 	priv->probe_retry_cnt = 0;
+	priv->probe_io_retry_cnt = 0;
 
 	if (test_bit(SKIP_QMI, &priv->ctrl_params.quirks))
 		set_bit(ICNSS_FW_READY, &priv->state);
@@ -1249,6 +1267,7 @@ static int icnss_driver_event_register_driver(struct icnss_priv *priv,
 	icnss_block_shutdown(false);
 	set_bit(ICNSS_DRIVER_PROBED, &priv->state);
 	priv->probe_retry_cnt = 0;
+	priv->probe_io_retry_cnt = 0;
 
 	return 0;
 
@@ -1305,6 +1324,7 @@ static int icnss_fw_crashed(struct icnss_priv *priv,
 {
 	icnss_pr_dbg("FW crashed, state: 0x%lx\n", priv->state);
 
+	cancel_delayed_work(&priv->probe_retry_work);
 	set_bit(ICNSS_PD_RESTART, &priv->state);
 	clear_bit(ICNSS_FW_READY, &priv->state);
 
@@ -4213,9 +4233,13 @@ static int icnss_remove(struct platform_device *pdev)
 	}
 
 	icnss_unregister_fw_service(priv);
+	set_bit(ICNSS_REMOVING, &priv->state);
 	cancel_delayed_work_sync(&priv->probe_retry_work);
-	if (priv->event_wq)
+	if (priv->event_wq) {
 		destroy_workqueue(priv->event_wq);
+		priv->event_wq = NULL;
+	}
+	cancel_delayed_work_sync(&priv->probe_retry_work);
 
 	if (priv->soc_wake_wq)
 		destroy_workqueue(priv->soc_wake_wq);
@@ -4227,6 +4251,7 @@ static int icnss_remove(struct platform_device *pdev)
 	icnss_put_resources(priv);
 
 	dev_set_drvdata(&pdev->dev, NULL);
+	icnss_set_plat_priv(NULL);
 
 	return 0;
 }
@@ -4237,13 +4262,15 @@ static int icnss_pm_suspend(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (priv->magic != ICNSS_MAGIC) {
+	if (!priv || priv->magic != ICNSS_MAGIC) {
 		icnss_pr_err("Invalid drvdata for pm suspend: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
+			     dev, priv, priv ? priv->magic : 0);
 		return -EINVAL;
 	}
 
 	icnss_pr_vdbg("PM Suspend, state: 0x%lx\n", priv->state);
+
+	cancel_delayed_work_sync(&priv->probe_retry_work);
 
 	if (!priv->ops || !priv->ops->pm_suspend ||
 	    IS_ERR(priv->smp2p_info.smem_state) ||
@@ -4273,9 +4300,9 @@ static int icnss_pm_resume(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (priv->magic != ICNSS_MAGIC) {
+	if (!priv || priv->magic != ICNSS_MAGIC) {
 		icnss_pr_err("Invalid drvdata for pm resume: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
+			     dev, priv, priv ? priv->magic : 0);
 		return -EINVAL;
 	}
 
@@ -4303,16 +4330,17 @@ static int icnss_pm_suspend_noirq(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (priv->magic != ICNSS_MAGIC) {
+	if (!priv || priv->magic != ICNSS_MAGIC) {
 		icnss_pr_err("Invalid drvdata for pm suspend_noirq: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
+			     dev, priv, priv ? priv->magic : 0);
 		return -EINVAL;
 	}
 
 	icnss_pr_vdbg("PM suspend_noirq, state: 0x%lx\n", priv->state);
 
 	if (!priv->ops || !priv->ops->suspend_noirq ||
-	    !test_bit(ICNSS_DRIVER_PROBED, &priv->state))
+	    !test_bit(ICNSS_DRIVER_PROBED, &priv->state) ||
+	    !test_bit(ICNSS_PM_SUSPEND, &priv->state))
 		goto out;
 
 	ret = priv->ops->suspend_noirq(dev);
@@ -4332,16 +4360,17 @@ static int icnss_pm_resume_noirq(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (priv->magic != ICNSS_MAGIC) {
+	if (!priv || priv->magic != ICNSS_MAGIC) {
 		icnss_pr_err("Invalid drvdata for pm resume_noirq: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
+			     dev, priv, priv ? priv->magic : 0);
 		return -EINVAL;
 	}
 
 	icnss_pr_vdbg("PM resume_noirq, state: 0x%lx\n", priv->state);
 
 	if (!priv->ops || !priv->ops->resume_noirq ||
-	    !test_bit(ICNSS_DRIVER_PROBED, &priv->state))
+	    !test_bit(ICNSS_DRIVER_PROBED, &priv->state) ||
+	    !test_bit(ICNSS_PM_SUSPEND_NOIRQ, &priv->state))
 		goto out;
 
 	ret = priv->ops->resume_noirq(dev);
@@ -4361,15 +4390,15 @@ static int icnss_pm_runtime_suspend(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
+	if (!priv || priv->magic != ICNSS_MAGIC) {
+		icnss_pr_err("Invalid drvdata for runtime suspend: dev %pK, data %pK, magic 0x%x\n",
+			     dev, priv, priv ? priv->magic : 0);
+		return -EINVAL;
+	}
+
 	if (priv->device_id != WCN6750_DEVICE_ID) {
 		icnss_pr_err("Ignore runtime suspend:\n");
 		goto out;
-	}
-
-	if (priv->magic != ICNSS_MAGIC) {
-		icnss_pr_err("Invalid drvdata for runtime suspend: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
-		return -EINVAL;
 	}
 
 	if (!priv->ops || !priv->ops->runtime_suspend ||
@@ -4394,15 +4423,15 @@ static int icnss_pm_runtime_resume(struct device *dev)
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	int ret = 0;
 
+	if (!priv || priv->magic != ICNSS_MAGIC) {
+		icnss_pr_err("Invalid drvdata for runtime resume: dev %pK, data %pK, magic 0x%x\n",
+			     dev, priv, priv ? priv->magic : 0);
+		return -EINVAL;
+	}
+
 	if (priv->device_id != WCN6750_DEVICE_ID) {
 		icnss_pr_err("Ignore runtime resume:\n");
 		goto out;
-	}
-
-	if (priv->magic != ICNSS_MAGIC) {
-		icnss_pr_err("Invalid drvdata for runtime resume: dev %pK, data %pK, magic 0x%x\n",
-			     dev, priv, priv->magic);
-		return -EINVAL;
 	}
 
 	if (!priv->ops || !priv->ops->runtime_resume ||

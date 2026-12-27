@@ -22,6 +22,9 @@
 #include <linux/list_lru.h>
 #include <linux/iversion.h>
 #include <trace/events/writeback.h>
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+#include <linux/susfs.h>
+#endif
 #include "internal.h"
 
 /*
@@ -1404,6 +1407,31 @@ again:
 	return inode;
 }
 EXPORT_SYMBOL(ilookup);
+
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+bool susfs_is_ino_sus_path(struct super_block *sb, unsigned long ino)
+{
+	struct hlist_head *head = inode_hashtable + hash(sb, ino);
+	struct inode *inode;
+	bool ret = false;
+
+	if (!sb)
+		return false;
+
+	spin_lock(&inode_hash_lock);
+	hlist_for_each_entry(inode, head, i_hash) {
+		if (inode->i_ino != ino || inode->i_sb != sb)
+			continue;
+		spin_lock(&inode->i_lock);
+		if (!(inode->i_state & (I_FREEING | I_WILL_FREE | I_CREATING)))
+			ret = susfs_is_inode_sus_path(inode);
+		spin_unlock(&inode->i_lock);
+		break;
+	}
+	spin_unlock(&inode_hash_lock);
+	return ret;
+}
+#endif
 
 /**
  * find_inode_nowait - find an inode in the inode cache

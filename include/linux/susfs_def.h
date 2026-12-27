@@ -135,7 +135,7 @@ static inline void susfs_clear_current_proc_umounted_for_zygote_next(void) {
 
 static inline bool susfs_is_current_proc_umounted_app(void) {
 	return (likely(test_thread_flag(TIF_PROC_UMOUNTED)) &&
-			current_uid().val >= 10000);
+			(current_uid().val % 100000) >= 10000);
 }
 
 static inline bool susfs_is_current_proc_no_su(void) {

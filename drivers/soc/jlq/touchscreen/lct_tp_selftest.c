@@ -73,6 +73,8 @@ static int lct_tp_selftest_cmd;
 static int tp_chip_self_test(void);
 static void tp_selftest_work_func(void);
 
+static DEFINE_MUTEX(lct_tp_selftest_lock);
+
 static ssize_t tp_selftest_proc_write(struct file *file, const char __user *buf, size_t size, loff_t *ppos)
 {
 	char tmp_data[64] = {0};
@@ -85,6 +87,7 @@ static ssize_t tp_selftest_proc_write(struct file *file, const char __user *buf,
 		return -EFAULT;
 	}
 
+	mutex_lock(&lct_tp_selftest_lock);
 	if( (strncmp(tmp_data, TP_SELF_TEST_LONGCHEER_MMI_CMD, strlen(TP_SELF_TEST_LONGCHEER_MMI_CMD)) == 0)
 			&& (!is_in_self_test)) { //mmi
 
@@ -114,11 +117,13 @@ static ssize_t tp_selftest_proc_write(struct file *file, const char __user *buf,
 
 		TP_LOGW("Unknow command\n");
 		is_in_self_test = false;
+		mutex_unlock(&lct_tp_selftest_lock);
 		return size;
 
 	}
 
 	is_in_self_test = true;
+	mutex_unlock(&lct_tp_selftest_lock);
 
 	return size;
 }
@@ -131,13 +136,16 @@ static ssize_t tp_selftest_proc_read(struct file *file, char __user *buf, size_t
 	if (*ppos)
 		return 0;
 
-	if (is_in_self_test)
-		tp_selftest_work_func();
-
 	page = kzalloc(128, GFP_KERNEL);
 	if (!page)
 		return -ENOMEM;
-	cnt = sprintf(page, "%s", ft_tp_selftest_status);
+
+	mutex_lock(&lct_tp_selftest_lock);
+	if (is_in_self_test)
+		tp_selftest_work_func();
+	cnt = snprintf(page, 128, "%s", ft_tp_selftest_status);
+	mutex_unlock(&lct_tp_selftest_lock);
+
 	cnt = simple_read_from_buffer(buf, size, ppos, page, cnt);
 	TP_LOGW("page=%s, cnt=%d\n", page, cnt);
 	kfree(page);

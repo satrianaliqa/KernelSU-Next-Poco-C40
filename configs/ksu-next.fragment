@@ -39,3 +39,6 @@ CONFIG_NET_SCH_FQ_CODEL=y
 
 # Extra ZRAM compression algorithm (lz4, zstd, writeback already enabled in stock config)
 CONFIG_CRYPTO_LZ4HC=y
+
+# Retain full early-boot kernel diagnostics (512 KB ring buffer vs 128 KB stock)
+CONFIG_LOG_BUF_SHIFT=19

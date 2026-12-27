@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KSU_DIR="${ROOT_DIR}/KernelSU-Next"
-KSU_COMMIT="e3292239f3b8384cc52bdc6f23995d643271a7ce"
+KSU_COMMIT="aff55cb161b41be6668079b32db9b8609c7640fa"
 
 if [[ ! -d "${KSU_DIR}/.git" ]]; then
 	echo "KernelSU-Next git checkout not found at ${KSU_DIR}." >&2
@@ -30,6 +30,12 @@ fi
 
 if ! grep -rq 'CONFIG_KSU_SUSFS' "${KSU_DIR}/kernel/"; then
 	echo "KernelSU-Next SUSFS v2.4.0 compat patch appears missing (no CONFIG_KSU_SUSFS references)." >&2
+	exit 1
+fi
+
+PATCH_FILE="${ROOT_DIR}/patches/kernelsu-next-susfs-v2.4.0-compat.patch"
+if [[ ! -s "${PATCH_FILE}" ]] || ! git -C "${KSU_DIR}" apply --reverse --check "${PATCH_FILE}"; then
+	echo "KernelSU-Next SUSFS v2.4.0 compat patch is not cleanly applied." >&2
 	exit 1
 fi
 

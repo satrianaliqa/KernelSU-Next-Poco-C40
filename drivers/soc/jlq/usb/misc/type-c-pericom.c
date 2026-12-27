@@ -400,8 +400,12 @@ static int piusb_probe(struct i2c_client *i2c, const struct i2c_device_id *id)
 #endif
 	pi_usb = devm_kzalloc(&i2c->dev, sizeof(struct pi_usb_type_c),
 				GFP_KERNEL);
-	if (!pi_usb)
+	if (!pi_usb) {
+#ifdef HAVE_SUPPLY
+		power_supply_put(usb_psy);
+#endif
 		return -ENOMEM;
+	}
 
 	i2c_set_clientdata(i2c, pi_usb);
 	pi_usb->client = i2c;
@@ -409,12 +413,18 @@ static int piusb_probe(struct i2c_client *i2c, const struct i2c_device_id *id)
 	pi_usb->usb_psy = usb_psy;
 #endif
 	pi_usb->irq_gpio = of_get_named_gpio(np, "qpio-irq", 0);
-	if (pi_usb->irq_gpio < 0) {
+	if (!gpio_is_valid(pi_usb->irq_gpio)) {
 		dev_err(&i2c->dev, "no irq gpio\n");
 		ret = -EINVAL;
 		goto out;
 	}
 	pi_usb->irq = gpio_to_irq(pi_usb->irq_gpio);
+	if (pi_usb->irq < 0) {
+		dev_err(&i2c->dev, "invalid irq for gpio %d: %d\n",
+			pi_usb->irq_gpio, pi_usb->irq);
+		ret = pi_usb->irq;
+		goto out;
+	}
 	/* override with module-param */
 	if (!disable_on_suspend)
 		disable_on_suspend = of_property_read_bool(np,
@@ -475,6 +485,10 @@ gpio_disable:
 	if (gpio_is_valid(pi_usb->enb_gpio))
 		piusb_gpio_config(pi_usb, false);
 out:
+#ifdef HAVE_SUPPLY
+	if (pi_usb->usb_psy)
+		power_supply_put(pi_usb->usb_psy);
+#endif
 	devm_kfree(&i2c->dev, pi_usb);
 	pi_usb = NULL;
 	return ret;
@@ -493,6 +507,10 @@ static int piusb_remove(struct i2c_client *i2c)
 
 	if (gpio_is_valid(pi->enb_gpio))
 		piusb_gpio_config(pi, false);
+#ifdef HAVE_SUPPLY
+	if (pi->usb_psy)
+		power_supply_put(pi->usb_psy);
+#endif
 	if (pi == pi_usb)
 		pi_usb = NULL;
 	devm_kfree(&i2c->dev, pi);

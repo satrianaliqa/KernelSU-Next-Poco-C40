@@ -971,6 +971,8 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
 	struct mem_size_stats mss;
 	struct mm_struct *mm;
 	struct vm_area_struct *vma;
+	unsigned long first_vma_start = 0;
+	bool have_first_vma = false;
 	unsigned long last_vma_end = 0;
 	int ret = 0;
 
@@ -997,11 +999,15 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
 		if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
 			continue;
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
+		if (!have_first_vma) {
+			first_vma_start = vma->vm_start;
+			have_first_vma = true;
+		}
 		smap_gather_stats(vma, &mss);
 		last_vma_end = vma->vm_end;
 	}
 
-	show_vma_header_prefix(m, priv->mm->mmap ? priv->mm->mmap->vm_start : 0,
+	show_vma_header_prefix(m, first_vma_start,
 			       last_vma_end, 0, 0, 0, 0);
 	seq_pad(m, ' ');
 	seq_puts(m, "[rollup]\n");
@@ -1986,29 +1992,62 @@ static ssize_t reclaim_write(struct file *file, const char __user *buf,
 	if (type == RECLAIM_RANGE) {
 		vma = find_vma(mm, start);
 		while (vma) {
+			unsigned long next_addr;
+
 			if (vma->vm_start > end)
 				break;
-			if (is_vm_hugetlb_page(vma))
+			if (is_vm_hugetlb_page(vma)) {
+				vma = vma->vm_next;
 				continue;
+			}
 
+			next_addr = min(vma->vm_end, end);
 			walk_page_range(mm, max(vma->vm_start, start),
-					min(vma->vm_end, end),
-					&reclaim_walk_ops, vma);
-			vma = vma->vm_next;
+					next_addr, &reclaim_walk_ops, vma);
+			if (next_addr >= end)
+				break;
+			if (rwsem_is_contended(&mm->mmap_sem) || need_resched()) {
+				flush_tlb_mm(mm);
+				up_read(&mm->mmap_sem);
+				cond_resched();
+				if (fatal_signal_pending(current)) {
+					mmput(mm);
+					put_task_struct(task);
+					return -EINTR;
+				}
+				down_read(&mm->mmap_sem);
+				vma = find_vma(mm, next_addr);
+			} else {
+				vma = vma->vm_next;
+			}
 		}
 	} else {
-		for (vma = mm->mmap; vma; vma = vma->vm_next) {
-			if (is_vm_hugetlb_page(vma))
-				continue;
+		for (vma = mm->mmap; vma; ) {
+			unsigned long next_addr = vma->vm_end;
 
-			if (type == RECLAIM_ANON && vma->vm_file)
+			if (is_vm_hugetlb_page(vma) ||
+			    (type == RECLAIM_ANON && vma->vm_file) ||
+			    (type == RECLAIM_FILE && !vma->vm_file)) {
+				vma = vma->vm_next;
 				continue;
-
-			if (type == RECLAIM_FILE && !vma->vm_file)
-				continue;
+			}
 
 			walk_page_range(mm, vma->vm_start, vma->vm_end,
 					&reclaim_walk_ops, vma);
+			if (rwsem_is_contended(&mm->mmap_sem) || need_resched()) {
+				flush_tlb_mm(mm);
+				up_read(&mm->mmap_sem);
+				cond_resched();
+				if (fatal_signal_pending(current)) {
+					mmput(mm);
+					put_task_struct(task);
+					return -EINTR;
+				}
+				down_read(&mm->mmap_sem);
+				vma = find_vma(mm, next_addr);
+			} else {
+				vma = vma->vm_next;
+			}
 		}
 	}
 

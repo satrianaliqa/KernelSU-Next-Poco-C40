@@ -1326,6 +1326,10 @@ static int adsp_load_remove(struct platform_device *pdev)
 
     adsp_load_uninit(pdev);
 
+#ifdef ADSP_PANIC_NOTIFI
+    atomic_notifier_chain_unregister(&panic_notifier_list, &panic_nb);
+#endif
+
 #ifdef ADSP_LPM
     adsp_lpm_uninit(pdev);
 #endif
@@ -1357,8 +1361,10 @@ static int adsp_load_remove(struct platform_device *pdev)
 static void adsp_load_shutdown(struct platform_device *pdev)
 {
     pr_crit(MSG_TAG"%s\n", __func__);
-    adsp_wdt_clk_disable();
-    adsp_stall();
+    if (adsp_state_get() == ADSP_STAT_RUNNING) {
+        adsp_wdt_clk_disable();
+        adsp_stall();
+    }
 }
 
 

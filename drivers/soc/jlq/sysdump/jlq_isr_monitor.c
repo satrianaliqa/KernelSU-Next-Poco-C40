@@ -46,7 +46,10 @@ void show_isr_monitor(void)
 
 	stat = gidata->stat[cpu];
 
-	hrtimer_cancel(&gidata->isr_monitor_hrtimer);
+	if (oops_in_progress)
+		hrtimer_try_to_cancel(&gidata->isr_monitor_hrtimer);
+	else
+		hrtimer_cancel(&gidata->isr_monitor_hrtimer);
 	delta = (unsigned long)local_clock() - gidata->isr_monitor_clear_time;
 
 	pr_info("boot cpu irq stastics in recent %ld ns", delta);
@@ -202,9 +205,10 @@ static int isr_monitor_probe(struct platform_device *pdev)
 	int ret;
 	int i, len;
 
-	struct jlq_irq_data *data = kmalloc(
+	struct jlq_irq_data *data = kzalloc(
 			sizeof(struct jlq_irq_data), GFP_KERNEL);
 	struct jlq_irq_data *new_data;
+	bool timer_started = false;
 
 	if (!data) {
 		dev_err(&pdev->dev, "failed to alloc mem\n");
@@ -225,6 +229,7 @@ static int isr_monitor_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 	data = new_data;
+	memset(&data->stat[0], 0, num_possible_cpus() * sizeof(struct jlq_irq_stat *));
 
 	for_each_possible_cpu(i) {
 		data->stat[i] = devm_kzalloc(&pdev->dev,
@@ -244,14 +249,11 @@ static int isr_monitor_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
-	gidata = data;
 	isr_monitor_clear(data);
 
 	hrtimer_init(&data->isr_monitor_hrtimer,
 		CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	data->isr_monitor_hrtimer.function = isr_monitor_timer_fn;
-	hrtimer_start(&data->isr_monitor_hrtimer,
-		ns_to_ktime(data->irq_interval), HRTIMER_MODE_REL);
 
 	ret = sysfs_create_files(&pdev->dev.kobj, isr_attrs);
 	if (ret) {
@@ -259,13 +261,19 @@ static int isr_monitor_probe(struct platform_device *pdev)
 		goto err;
 	}
 	platform_set_drvdata(pdev, data);
+	WRITE_ONCE(gidata, data);
+
+	hrtimer_start(&data->isr_monitor_hrtimer,
+		ns_to_ktime(data->irq_interval), HRTIMER_MODE_REL);
+	timer_started = true;
 
 	register_trace_irq_handler_entry(jlq_trace_isr_enter, NULL);
 	register_trace_irq_handler_exit(jlq_trace_isr_exit, NULL);
 	return 0;
 err:
-	hrtimer_cancel(&data->isr_monitor_hrtimer);
-	gidata = NULL;
+	if (timer_started)
+		hrtimer_cancel(&data->isr_monitor_hrtimer);
+	WRITE_ONCE(gidata, NULL);
 	kfree(data);
 	return ret;
 }
@@ -276,9 +284,10 @@ static int isr_monitor_remove(struct platform_device *pdev)
 
 	unregister_trace_irq_handler_entry(jlq_trace_isr_enter, NULL);
 	unregister_trace_irq_handler_exit(jlq_trace_isr_exit, NULL);
+	tracepoint_synchronize_unregister();
 	sysfs_remove_files(&pdev->dev.kobj, isr_attrs);
 	hrtimer_cancel(&data->isr_monitor_hrtimer);
-	gidata = NULL;
+	WRITE_ONCE(gidata, NULL);
 	kfree(data);
 	return 0;
 }

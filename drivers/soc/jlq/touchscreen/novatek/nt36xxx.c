@@ -265,6 +265,11 @@ int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len)
 	int32_t ret = -1;
 	int32_t retries = 0;
 
+	if (len < 1 || (size_t)len + DUMMY_BYTES > NVT_READ_LEN) {
+		NVT_ERR("invalid read len=%u\n", len);
+		return -EINVAL;
+	}
+
 	mutex_lock(&ts->xbuf_lock);
 
 	buf[0] = SPI_READ_MASK(buf[0]);
@@ -823,8 +828,18 @@ static ssize_t nvt_flash_read(struct file *file, char __user *buff, size_t count
 
 	spi_wr = str[0] >> 7;
 	xfer_len = ((str[0] & 0x7F) << 8) | str[1];
-	if (xfer_len > count - 2) {
+	if (xfer_len == 0 || xfer_len > count - 2) {
 		NVT_ERR("invalid spi xfer_len=%u for count=%zu\n", xfer_len, count);
+		ret = -EINVAL;
+		goto out;
+	}
+	if (spi_wr == NVTREAD && (size_t)xfer_len + DUMMY_BYTES > NVT_READ_LEN) {
+		NVT_ERR("spi read xfer_len=%u exceeds rbuf\n", xfer_len);
+		ret = -EINVAL;
+		goto out;
+	}
+	if (spi_wr == NVTWRITE && (size_t)xfer_len + DUMMY_BYTES > NVT_XBUF_LEN) {
+		NVT_ERR("spi write xfer_len=%u exceeds xbuf\n", xfer_len);
 		ret = -EINVAL;
 		goto out;
 	}
@@ -2739,6 +2754,11 @@ uninit_lct_tp_info();
 	if (ts->xbuf) {
 		kfree(ts->xbuf);
 		ts->xbuf = NULL;
+	}
+
+	if (ts->rbuf) {
+		kfree(ts->rbuf);
+		ts->rbuf = NULL;
 	}
 
 	if (ts) {

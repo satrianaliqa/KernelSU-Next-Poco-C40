@@ -100,8 +100,8 @@ static int gdsc_enable(struct regulator_dev *rdev)
 	ret = poll_gdsc_status(sc, 1);
 	if (ret)
 		dev_err(&rdev->dev, "[%s] poll fail!!\n", __func__);
-
-	sc->is_enabled = 1;
+	else
+		sc->is_enabled = 1;
 
 	return ret;
 }
@@ -118,8 +118,8 @@ static int gdsc_disable(struct regulator_dev *rdev)
 	ret = poll_gdsc_status(sc, 0);
 	if (ret)
 		dev_err(&rdev->dev, "[%s] poll fail!!\n", __func__);
-
-	sc->is_enabled = 0;
+	else
+		sc->is_enabled = 0;
 
 	return ret;
 }
@@ -180,9 +180,9 @@ static int gdsc_get_resources(struct gdsc *sc, struct platform_device *pdev)
 		return -ENOMEM;
 
 	sc->regmap = devm_regmap_init_mmio(dev, sc->gdscr, &gdsc_regmap_config);
-	if (!sc->regmap) {
+	if (IS_ERR(sc->regmap)) {
 		dev_err(dev, "Couldn't get regmap\n");
-		return -EINVAL;
+		return PTR_ERR(sc->regmap);
 	}
 
 	if (of_find_property(dev->of_node, "vdd_parent-supply", NULL)) {

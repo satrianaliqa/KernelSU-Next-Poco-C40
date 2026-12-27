@@ -120,6 +120,9 @@ void slim_devs_save(unsigned int class, unsigned char *ea, unsigned char la)
 {
     int j;
 
+    if (!ea)
+        return;
+
     mutex_lock(&slim_devs_lock);
 
     /*3950 multi REPORT_PRESENT problem*/
@@ -166,6 +169,7 @@ void slim_devs_list(void)
 
     PR_INFO(LOGTAG"  class  ea    la ms valid\n");
 
+    mutex_lock(&slim_devs_lock);
     for(i = 0; i < SLIM_DEVS_NUM; i++) {
         if(dev->valid == SLIM_DEV_VALID) {
             PR_INFO(LOGTAG"  %.2x %.2x%.2x%.2x%.2x%.2x%.2x %.2x %x %x \n", dev->class,
@@ -174,6 +178,7 @@ void slim_devs_list(void)
         }
         dev++;
     }
+    mutex_unlock(&slim_devs_lock);
 }
 
 int slim_devs_check(void)

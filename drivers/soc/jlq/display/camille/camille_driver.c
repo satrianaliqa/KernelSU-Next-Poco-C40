@@ -907,6 +907,7 @@ static int camille_get_resources(struct camille_dev *camille)
 	camille_parse_pwm(camille);
 
 	spin_lock_init(&camille->shadow_lock);
+	mutex_init(&camille->ioctl_lock);
 	disable_irq(camille->irq);
 	camille->is_enabled = false;
 
@@ -1083,15 +1084,16 @@ static long camille_file_ioctl(struct file *file, unsigned int cmd,
 	dev_dbg(dev, "%s, cmd = 0x%x, arg=0x%lx\n",
 			__func__, cmd, arg);
 
+	mutex_lock(&camille->ioctl_lock);
 	switch (cmd) {
 	case CAMILLE_IOC_ENABLE:
 	{
-		camille_enable(camille);
+		ret = camille_enable(camille);
 		break;
 	}
 	case CAMILLE_IOC_DISABLE:
 	{
-		camille_disable(camille);
+		ret = camille_disable(camille);
 		break;
 	}
 	case CAMILLE_IOC_MODE:
@@ -1100,12 +1102,14 @@ static long camille_file_ioctl(struct file *file, unsigned int cmd,
 
 		if (camille->is_enabled == true) {
 			dev_err(dev, "%s, No updating mode when enabled.\n", __func__);
-			return -EINVAL;
+			ret = -EINVAL;
+			goto out_unlock;
 		}
 
 		if (_IOC_SIZE(cmd) > sizeof(mode)) {
 			dev_err(dev, "%s, invalid mode cmd size\n", __func__);
-			return -EINVAL;
+			ret = -EINVAL;
+			goto out_unlock;
 		}
 		/*
 		 * The copy_from_user is unconditional here for both read and write
@@ -1114,13 +1118,14 @@ static long camille_file_ioctl(struct file *file, unsigned int cmd,
 		 */
 		if (copy_from_user(&mode, (void __user *)arg, _IOC_SIZE(cmd))) {
 			dev_err(dev, "%s, failed to copy mode data from user\n", __func__);
-			return -EFAULT;
+			ret = -EFAULT;
+			goto out_unlock;
 		}
 
 		ret = camille_validate_mode(camille, &mode);
 		if (ret) {
 			dev_err(dev, "%s, invalid camille mode parameters.\n", __func__);
-			return ret;
+			goto out_unlock;
 		}
 
 		ret = camille_parse_mode(camille, &mode);
@@ -1135,12 +1140,14 @@ static long camille_file_ioctl(struct file *file, unsigned int cmd,
 
 		if (camille->is_enabled == false) {
 			dev_err(dev, "%s, No updating agtm_curve when disabled.\n", __func__);
-			return -EINVAL;
+			ret = -EINVAL;
+			goto out_unlock;
 		}
 
 		if (_IOC_SIZE(cmd) > sizeof(data)) {
 			dev_err(dev, "%s, invalid lut cmd size\n", __func__);
-			return -EINVAL;
+			ret = -EINVAL;
+			goto out_unlock;
 		}
 		/*
 		 * The copy_from_user is unconditional here for both read and write
@@ -1149,17 +1156,19 @@ static long camille_file_ioctl(struct file *file, unsigned int cmd,
 		 */
 		if (copy_from_user(&data.lut, (void __user *)arg, _IOC_SIZE(cmd))) {
 			dev_err(dev, "%s, failed to copy lut data from user\n", __func__);
-			return -EFAULT;
+			ret = -EFAULT;
+			goto out_unlock;
 		}
 
 		spin_lock_irq(&camille->shadow_lock);
 
-		for (i = 0; i < AGLT_K_LUT_SIZE; i++)
+		for (i = 0; i < AGLT_K_LUT_SIZE; i++) {
 			if (data.lut[i] > 0x7ffff) {
 				dev_err(dev, "%s, invalid agtm_curve[%d] parameters:%u.\n",
 						__func__, i, data.lut[i]);
 				spin_unlock_irq(&camille->shadow_lock);
-				return -EINVAL;
+				ret = -EINVAL;
+				goto out_unlock;
 			} else {
 				camille->agtm_curve[i] = data.lut[i];
 				camille_dbg(CAMILLE_DEBUG, "agtm_curve[%d]:%u\n",
@@ -1173,7 +1182,8 @@ static long camille_file_ioctl(struct file *file, unsigned int cmd,
 			dev_err(dev, "%s, no updating agtm_curve when shadow_update incompleted\n",
 					__func__);
 			spin_unlock_irq(&camille->shadow_lock);
-			return -EBUSY;
+			ret = -EBUSY;
+			goto out_unlock;
 		}
 
 		camille_shadow_update_en(camille, false);
@@ -1182,11 +1192,15 @@ static long camille_file_ioctl(struct file *file, unsigned int cmd,
 		spin_unlock_irq(&camille->shadow_lock);
 
 		break;
+	}
 	default:
 		dev_err(dev, "%s, invalid cmd:0x%x\n", __func__, cmd);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out_unlock;
 	}
 
+out_unlock:
+	mutex_unlock(&camille->ioctl_lock);
 	return ret;
 }
 
@@ -1209,8 +1223,11 @@ static ssize_t camille_agtm_curve_show(struct device *dev, struct device_attribu
 	u32 kram_used_index = 0;
 	u32 agtm_kram_raddr, agtm_kram_rdata;
 	struct camille_dev *camille = dev_get_drvdata(dev);
+	int ret;
 
-	clk_prepare_enable(camille->aclk);
+	ret = clk_prepare_enable(camille->aclk);
+	if (ret)
+		return ret;
 
 	val = camille_read(camille, AGTM_KRAM1_RDATA);
 	if (val & BIT(24))

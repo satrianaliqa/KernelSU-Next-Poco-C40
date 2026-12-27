@@ -1,7 +1,7 @@
 # POCO C40 (`frost`) — KernelSU-Next (Linux 5.4.242)
 
 [![Kernel Version](https://img.shields.io/badge/Kernel-5.4.242-blue.svg)](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/frost-r-oss)
-[![KernelSU-Next](https://img.shields.io/badge/KernelSU--Next-v3.4.0--legacy%20(33313)-success.svg)](https://github.com/KernelSU-Next/KernelSU-Next)
+[![KernelSU-Next](https://img.shields.io/badge/KernelSU--Next-v3.4.2--legacy%20(33337)-success.svg)](https://github.com/KernelSU-Next/KernelSU-Next)
 [![SUSFS](https://img.shields.io/badge/SUSFS-v2.4.0-purple.svg)](https://gitlab.com/simonpunk/susfs4ksu)
 [![SELinux](https://img.shields.io/badge/SELinux-Enforcing-brightgreen.svg)]()
 [![Device](https://img.shields.io/badge/Device-POCO%20C40%20(frost)-orange.svg)]()
@@ -28,7 +28,7 @@ Full Linux **5.4.242** kernel source tree untuk **POCO C40 (`frost` / JLQ JR510,
 | --- | --- |
 | **Base Kernel** | `MiCode/Xiaomi_Kernel_OpenSource` branch `frost-r-oss` @ `47cd8bd8` (`Linux 5.4.242`) |
 | **Toolchain** | AOSP `clang-r416183b` (Clang 12.0.5 + LLD 12.0.5, `LLVM=1 LLVM_IAS=1`) |
-| **Root Solution** | `KernelSU-Next` commit `e3292239` (`33313`, **UAPI v5**, `CONFIG_KSU_MANUAL_HOOK=y`) |
+| **Root Solution** | `KernelSU-Next` commit `aff55cb1` (`33337`, **UAPI v5**, `CONFIG_KSU_MANUAL_HOOK=y`) |
 | **Root Hiding** | **SUSFS v2.4.0** (`SUS_PATH`, `SUS_MOUNT`, `SUS_KSTAT`, `SPOOF_UNAME`, `SPOOF_CMDLINE_OR_BOOTCONFIG`, `HIDE_KSU_SUSFS_SYMBOLS`, `OPEN_REDIRECT`, `SUS_MAP`, `PRIORITY_UID_FILTER`) |
 | **Vendor Compat** | `CONFIG_SHADOW_CALL_STACK=y` + `vermagic`/CRC compat agar modul prebuilt `5.4.219` (`mali_kbase`, `wlan`, `camera`, dll.) tetap termuat |
 | **Wi-Fi Fix** | Delayed auto-retry probe pada `drivers/soc/qcom/icnss2/` untuk `qca_cld3_wlan.ko` |
@@ -111,8 +111,8 @@ git -C toolchain/clang-r416183b checkout --detach 54220fd601050b350b2af7adc91308
 # 3. Siapkan pinned KernelSU-Next & SUSFS v2.4.0 compat patch
 git init KernelSU-Next
 git -C KernelSU-Next remote add origin https://github.com/KernelSU-Next/KernelSU-Next.git
-git -C KernelSU-Next fetch --depth=1 origin e3292239f3b8384cc52bdc6f23995d643271a7ce
-git -C KernelSU-Next checkout --detach e3292239f3b8384cc52bdc6f23995d643271a7ce
+git -C KernelSU-Next fetch --depth=1 origin aff55cb161b41be6668079b32db9b8609c7640fa
+git -C KernelSU-Next checkout --detach aff55cb161b41be6668079b32db9b8609c7640fa
 git -C KernelSU-Next apply patches/kernelsu-next-susfs-v2.4.0-compat.patch
 ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
 

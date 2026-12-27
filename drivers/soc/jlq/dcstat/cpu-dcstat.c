@@ -282,6 +282,7 @@ static const struct file_operations cpu_dcstat_fops = {
 	.read           = seq_read,
 	.write          = cpu_dcstat_write,
 	.llseek         = seq_lseek,
+	.release        = single_release,
 };
 
 static int cpu_dcstat_start_event(unsigned int msg)
@@ -299,6 +300,7 @@ static int cpu_dcstat_start_event(unsigned int msg)
 	unsigned int cur = 0;
 	unsigned int i = 0;
 	struct rq *rq;
+	unsigned long flags;
 
 	array = cpu_dcstat_idle_period;
 	count = CPU_DCSTAT_IDLE_PERIOD;
@@ -334,14 +336,14 @@ static int cpu_dcstat_start_event(unsigned int msg)
 			cpustat->cur_opp = cur;
 
 			rq = cpu_rq(cpu);
-			spin_lock(&cpustat->lock);
+			spin_lock_irqsave(&cpustat->lock, flags);
 			if (cpu_online(cpu) && (rq->curr != rq->idle))
 				cpustat->run_start = ktime;
 			else if (cpu_online(cpu) && (rq->curr == rq->idle))
 				cpustat->idle_start = ktime;
 			else if (!cpu_online(cpu))
 				cpustat->off_start = ktime;
-			spin_unlock(&cpustat->lock);
+			spin_unlock_irqrestore(&cpustat->lock, flags);
 		}
 		break;
 	case CPU_DCSTAT_STOP:
@@ -349,7 +351,7 @@ static int cpu_dcstat_start_event(unsigned int msg)
 		cpuinfo->duration = ktime - cpuinfo->duration;
 		for_each_possible_cpu(cpu) {
 			cpustat = &per_cpu(cpu_stat, cpu);
-			spin_lock(&cpustat->lock);
+			spin_lock_irqsave(&cpustat->lock, flags);
 			if (cpustat->run_start) {
 				cpustat->run_time[cpustat->cur_opp] +=
 						ktime - cpustat->run_start;
@@ -379,7 +381,7 @@ static int cpu_dcstat_start_event(unsigned int msg)
 						ktime - cpustat->off_start;
 				cpustat->off_start = 0;
 			}
-			spin_unlock(&cpustat->lock);
+			spin_unlock_irqrestore(&cpustat->lock, flags);
 		}
 		break;
 	default:
@@ -401,6 +403,7 @@ int cpu_dcstat_idle_event(unsigned int cpu,
 	unsigned long ktime = 0;
 	unsigned int count = 0;
 	unsigned int i = 0;
+	unsigned long flags;
 
 	cpustat = &per_cpu(cpu_stat, cpu);
 
@@ -410,7 +413,7 @@ int cpu_dcstat_idle_event(unsigned int cpu,
 		return 0;
 	}
 
-	spin_lock(&cpustat->lock);
+	spin_lock_irqsave(&cpustat->lock, flags);
 
 	array = cpu_dcstat_idle_period;
 	count = CPU_DCSTAT_IDLE_PERIOD;
@@ -475,7 +478,7 @@ int cpu_dcstat_idle_event(unsigned int cpu,
 		break;
 	}
 
-	spin_unlock(&cpustat->lock);
+	spin_unlock_irqrestore(&cpustat->lock, flags);
 
 	return 0;
 }
@@ -491,14 +494,15 @@ int cpu_dcstat_hotplug_event(unsigned int cpu, unsigned int msg)
 	unsigned long ktime = 0;
 	unsigned int count = 0;
 	unsigned int i = 0;
+	unsigned long flags;
 
 	cpustat = &per_cpu(cpu_stat, cpu);
-	spin_lock(&cpustat->lock);
+	spin_lock_irqsave(&cpustat->lock, flags);
 	if (msg == CPU_DCSTAT_UP)
 		cpustat->online = true;
 	else
 		cpustat->online = false;
-	spin_unlock(&cpustat->lock);
+	spin_unlock_irqrestore(&cpustat->lock, flags);
 
 	if (cpuinfo->start == 0) {
 		pr_debug("[%s]:cpu%d dcstat not start!\n", __func__, cpu);
@@ -511,17 +515,17 @@ int cpu_dcstat_hotplug_event(unsigned int cpu, unsigned int msg)
 
 	switch (msg) {
 	case CPU_DCSTAT_UP:
-		spin_lock(&cpustat->lock);
+		spin_lock_irqsave(&cpustat->lock, flags);
 		if (cpustat->off_start)
 			cpustat->off_time[cpustat->cur_opp] +=
 					ktime - cpustat->off_start;
 		cpustat->off_start = 0;
 		cpustat->idle_start = 0;
 		cpustat->run_start = ktime;
-		spin_unlock(&cpustat->lock);
+		spin_unlock_irqrestore(&cpustat->lock, flags);
 		break;
 	case CPU_DCSTAT_DOWN:
-		spin_lock(&cpustat->lock);
+		spin_lock_irqsave(&cpustat->lock, flags);
 		if (cpustat->run_start)
 			cpustat->run_time[cpustat->cur_opp] +=
 					ktime - cpustat->run_start;
@@ -548,7 +552,7 @@ int cpu_dcstat_hotplug_event(unsigned int cpu, unsigned int msg)
 		cpustat->run_start = 0;
 		cpustat->idle_start = 0;
 		cpustat->off_start = 0;
-		spin_unlock(&cpustat->lock);
+		spin_unlock_irqrestore(&cpustat->lock, flags);
 		break;
 	default:
 		break;
@@ -564,6 +568,7 @@ static int cpu_dcstat_freq_event(unsigned int cpu,  unsigned int cur)
 	unsigned long *idlestat;
 	unsigned long ktime = 0;
 	unsigned long period = 0;
+	unsigned long flags;
 
 	if (cpuinfo->start == 0) {
 		pr_debug("[%s]:cpu%d dcstat not start!\n", __func__, cpu);
@@ -572,7 +577,7 @@ static int cpu_dcstat_freq_event(unsigned int cpu,  unsigned int cur)
 
 	cpustat = &per_cpu(cpu_stat, cpu);
 
-	spin_lock(&cpustat->lock);
+	spin_lock_irqsave(&cpustat->lock, flags);
 	ktime = ktime_to_ns(ktime_get());
 
 	if (cpustat->run_start) {
@@ -592,7 +597,7 @@ static int cpu_dcstat_freq_event(unsigned int cpu,  unsigned int cur)
 	}
 	cpustat->cur_opp = cur;
 
-	spin_unlock(&cpustat->lock);
+	spin_unlock_irqrestore(&cpustat->lock, flags);
 
 	return 0;
 }

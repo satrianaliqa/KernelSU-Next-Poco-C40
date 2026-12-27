@@ -12,8 +12,8 @@ if (( image_size < 1048576 )); then
 	echo "Kernel image is unexpectedly small: ${image_size} bytes." >&2
 	exit 1
 fi
-if (( image_size > 50331648 )); then
-	echo "Kernel image exceeds 48 MiB safety limit for POCO C40 boot partition: ${image_size} bytes." >&2
+if (( image_size > 37748736 )); then
+	echo "Kernel image exceeds 36 MiB safety limit for POCO C40 boot partition: ${image_size} bytes." >&2
 	exit 1
 fi
 

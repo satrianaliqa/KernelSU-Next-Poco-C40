@@ -323,13 +323,14 @@ static int susfs_show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	show_mnt_opts(m, mnt);
 
 	/* Tagged fields ("foo:X" or "bar") */
-	if (IS_MNT_SHARED(r))
+	if (IS_MNT_SHARED(r) && r->mnt_group_id < DEFAULT_KSU_MNT_GROUP_ID)
 		seq_printf(m, " shared:%i", r->mnt_group_id);
 	if (IS_MNT_SLAVE(r)) {
 		int master = r->mnt_master->mnt_group_id;
 		int dom = get_dominating_id(r, &p->root);
-		seq_printf(m, " master:%i", master);
-		if (dom && dom != master)
+		if (master < DEFAULT_KSU_MNT_GROUP_ID)
+			seq_printf(m, " master:%i", master);
+		if (dom && dom != master && dom < DEFAULT_KSU_MNT_GROUP_ID)
 			seq_printf(m, " propagate_from:%i", dom);
 	}
 	if (IS_MNT_UNBINDABLE(r))

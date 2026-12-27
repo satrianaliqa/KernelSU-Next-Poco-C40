@@ -1571,6 +1571,9 @@ static int jlq_fde_remove(struct platform_device *pdev)
 	clk_disable_unprepare(fde_dev->fde_bus_clk);
 	clk_disable_unprepare(fde_dev->fde_clk);
 
+	if (gs_fde_device == fde_dev)
+		gs_fde_device = NULL;
+
 	if (fde_dev)
 		devm_kfree(&pdev->dev, fde_dev);
 

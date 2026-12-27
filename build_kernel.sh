@@ -29,13 +29,14 @@ fi
 bash "${ROOT_DIR}/ci/check-kernel-source.sh"
 
 mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 
 SHORT_SHA="$(git -C "${ROOT_DIR}" rev-parse --short=8 HEAD 2>/dev/null || echo "local")"
 if [[ -n "${RELEASE_VERSION:-}" ]]; then
 	APP_VER="${RELEASE_VERSION#v}"
 else
 	LATEST_TAG="$(git -C "${ROOT_DIR}" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname \
-		| grep -E '^v[0-9]+\.[0-9]+\.[0-9]{3}$' | head -n 1 || true)"
+		| grep -E '^v[0-9]+\.[0-9]+\.[0-9]{3,}$' | head -n 1 || true)"
 	APP_VER="${LATEST_TAG#v}"
 	APP_VER="${APP_VER:-1.0.000}"
 fi

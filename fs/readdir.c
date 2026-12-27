@@ -24,10 +24,24 @@
 
 #include <asm/unaligned.h>
 
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+#include <linux/susfs.h>
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-#include <linux/susfs_def.h>
 extern int susfs_get_data_path(struct path *path);
-extern bool susfs_is_inode_sus_path(struct inode *inode);
+static inline bool susfs_readdir_should_hide(struct super_block *sb,
+					     struct super_block *orig_sb,
+					     const char *name, int namlen, u64 ino)
+{
+	if ((namlen == 1 && name[0] == '.') ||
+	    (namlen == 2 && name[0] == '.' && name[1] == '.'))
+		return false;
+	if (susfs_is_ino_sus_path(sb, ino))
+		return true;
+	if (orig_sb && orig_sb != sb && susfs_is_ino_sus_path(orig_sb, ino))
+		return true;
+	return false;
+}
 #endif
 /*
  * Note the "unsafe_put_user() semantics: we goto a
@@ -142,9 +156,15 @@ struct old_linux_dirent {
 struct readdir_callback {
 	struct dir_context ctx;
 	struct old_linux_dirent __user * dirent;
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	struct super_block *orig_sb;
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	struct super_block *sb;
 	bool check_sus_path;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	bool spoof_kstat;
 #endif
 	int result;
 };
@@ -156,32 +176,26 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
 		container_of(ctx, struct readdir_callback, ctx);
 	struct old_linux_dirent __user * dirent;
 	unsigned long d_ino;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	struct inode *inode;
-#endif
 
 	if (buf->result)
 		return -EINVAL;
 	buf->result = verify_dirent_name(name, namlen);
 	if (buf->result < 0)
 		return buf->result;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	if (unlikely(buf->check_sus_path) &&
+	    susfs_readdir_should_hide(buf->sb, buf->orig_sb, name, namlen, ino))
+		return 0;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	if (unlikely(buf->spoof_kstat))
+		ino = susfs_sus_kstat_spoof_d_ino(buf->orig_sb, ino);
+#endif
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->result = -EOVERFLOW;
 		return -EOVERFLOW;
 	}
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (unlikely(buf->check_sus_path)) {
-		inode = ilookup(buf->sb, ino);
-		if (inode) {
-			if (susfs_is_inode_sus_path(inode)) {
-				iput(inode);
-				return 0;
-			}
-			iput(inode);
-		}
-	}
-#endif
 	buf->result++;
 	dirent = buf->dirent;
 	if (!access_ok(dirent,
@@ -217,17 +231,25 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 	if (!f.file)
 		return -EBADF;
 
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	buf.orig_sb = f.file->f_inode->i_sb;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	buf.spoof_kstat = static_branch_unlikely(&susfs_has_sus_kstat) &&
+			  susfs_is_current_app_uid();
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	buf.check_sus_path = susfs_is_current_proc_umounted_app();
+	buf.check_sus_path = static_branch_unlikely(&susfs_has_sus_path) &&
+			     susfs_is_current_proc_umounted_app();
 	if (unlikely(buf.check_sus_path)) {
-		if (f.file->f_inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {
+		if (buf.orig_sb->s_magic == FUSE_SUPER_MAGIC) {
 			path_err = susfs_get_data_path(&path);
 			if (!path_err) {
 				buf.sb = path.dentry->d_inode->i_sb;
 				goto orig_flow;
 			}
 		}
-		buf.sb = f.file->f_inode->i_sb;
+		buf.sb = buf.orig_sb;
 	}
 orig_flow:
 #endif
@@ -259,9 +281,15 @@ struct linux_dirent {
 struct getdents_callback {
 	struct dir_context ctx;
 	struct linux_dirent __user * current_dir;
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	struct super_block *orig_sb;
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	struct super_block *sb;
 	bool check_sus_path;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	bool spoof_kstat;
 #endif
 	int prev_reclen;
 	int count;
@@ -278,16 +306,24 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
 	int reclen = ALIGN(offsetof(struct linux_dirent, d_name) + namlen + 2,
 		sizeof(long));
 	int prev_reclen;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	struct inode *inode;
-#endif
 
 	buf->error = verify_dirent_name(name, namlen);
 	if (unlikely(buf->error))
 		return buf->error;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	if (unlikely(buf->check_sus_path) &&
+	    susfs_readdir_should_hide(buf->sb, buf->orig_sb, name, namlen, ino)) {
+		buf->error = 0;
+		return 0;
+	}
+#endif
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	if (unlikely(buf->spoof_kstat))
+		ino = susfs_sus_kstat_spoof_d_ino(buf->orig_sb, ino);
+#endif
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->error = -EOVERFLOW;
@@ -296,19 +332,6 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
 	prev_reclen = buf->prev_reclen;
 	if (prev_reclen && signal_pending(current))
 		return -EINTR;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (unlikely(buf->check_sus_path)) {
-		inode = ilookup(buf->sb, ino);
-		if (inode) {
-			if (susfs_is_inode_sus_path(inode)) {
-				buf->error = 0;
-				iput(inode);
-				return 0;
-			}
-			iput(inode);
-		}
-	}
-#endif
 	dirent = buf->current_dir;
 	prev = (void __user *) dirent - prev_reclen;
 	if (!user_access_begin(prev, reclen + prev_reclen))
@@ -355,17 +378,25 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
 	if (!f.file)
 		return -EBADF;
 
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	buf.orig_sb = f.file->f_inode->i_sb;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	buf.spoof_kstat = static_branch_unlikely(&susfs_has_sus_kstat) &&
+			  susfs_is_current_app_uid();
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	buf.check_sus_path = susfs_is_current_proc_umounted_app();
+	buf.check_sus_path = static_branch_unlikely(&susfs_has_sus_path) &&
+			     susfs_is_current_proc_umounted_app();
 	if (unlikely(buf.check_sus_path)) {
-		if (f.file->f_inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {
+		if (buf.orig_sb->s_magic == FUSE_SUPER_MAGIC) {
 			path_err = susfs_get_data_path(&path);
 			if (!path_err) {
 				buf.sb = path.dentry->d_inode->i_sb;
 				goto orig_flow;
 			}
 		}
-		buf.sb = f.file->f_inode->i_sb;
+		buf.sb = buf.orig_sb;
 	}
 orig_flow:
 #endif
@@ -392,9 +423,15 @@ orig_flow:
 struct getdents_callback64 {
 	struct dir_context ctx;
 	struct linux_dirent64 __user * current_dir;
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	struct super_block *orig_sb;
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	struct super_block *sb;
 	bool check_sus_path;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	bool spoof_kstat;
 #endif
 	int prev_reclen;
 	int count;
@@ -410,32 +447,27 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
 	int reclen = ALIGN(offsetof(struct linux_dirent64, d_name) + namlen + 1,
 		sizeof(u64));
 	int prev_reclen;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	struct inode *inode;
-#endif
 
 	buf->error = verify_dirent_name(name, namlen);
 	if (unlikely(buf->error))
 		return buf->error;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	if (unlikely(buf->check_sus_path) &&
+	    susfs_readdir_should_hide(buf->sb, buf->orig_sb, name, namlen, ino)) {
+		buf->error = 0;
+		return 0;
+	}
+#endif
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	if (unlikely(buf->spoof_kstat))
+		ino = susfs_sus_kstat_spoof_d_ino(buf->orig_sb, ino);
+#endif
 	prev_reclen = buf->prev_reclen;
 	if (prev_reclen && signal_pending(current))
 		return -EINTR;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (unlikely(buf->check_sus_path)) {
-		inode = ilookup(buf->sb, ino);
-		if (inode) {
-			if (susfs_is_inode_sus_path(inode)) {
-				buf->error = 0;
-				iput(inode);
-				return 0;
-			}
-			iput(inode);
-		}
-	}
-#endif
 	dirent = buf->current_dir;
 	prev = (void __user *)dirent - prev_reclen;
 	if (!user_access_begin(prev, reclen + prev_reclen))
@@ -483,17 +515,25 @@ int ksys_getdents64(unsigned int fd, struct linux_dirent64 __user *dirent,
 	if (!f.file)
 		return -EBADF;
 
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	buf.orig_sb = f.file->f_inode->i_sb;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	buf.spoof_kstat = static_branch_unlikely(&susfs_has_sus_kstat) &&
+			  susfs_is_current_app_uid();
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	buf.check_sus_path = susfs_is_current_proc_umounted_app();
+	buf.check_sus_path = static_branch_unlikely(&susfs_has_sus_path) &&
+			     susfs_is_current_proc_umounted_app();
 	if (unlikely(buf.check_sus_path)) {
-		if (f.file->f_inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {
+		if (buf.orig_sb->s_magic == FUSE_SUPER_MAGIC) {
 			path_err = susfs_get_data_path(&path);
 			if (!path_err) {
 				buf.sb = path.dentry->d_inode->i_sb;
 				goto orig_flow;
 			}
 		}
-		buf.sb = f.file->f_inode->i_sb;
+		buf.sb = buf.orig_sb;
 	}
 orig_flow:
 #endif
@@ -536,9 +576,15 @@ struct compat_old_linux_dirent {
 struct compat_readdir_callback {
 	struct dir_context ctx;
 	struct compat_old_linux_dirent __user *dirent;
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	struct super_block *orig_sb;
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	struct super_block *sb;
 	bool check_sus_path;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	bool spoof_kstat;
 #endif
 	int result;
 };
@@ -551,32 +597,26 @@ static int compat_fillonedir(struct dir_context *ctx, const char *name,
 		container_of(ctx, struct compat_readdir_callback, ctx);
 	struct compat_old_linux_dirent __user *dirent;
 	compat_ulong_t d_ino;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	struct inode *inode;
-#endif
 
 	if (buf->result)
 		return -EINVAL;
 	buf->result = verify_dirent_name(name, namlen);
 	if (buf->result < 0)
 		return buf->result;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	if (unlikely(buf->check_sus_path) &&
+	    susfs_readdir_should_hide(buf->sb, buf->orig_sb, name, namlen, ino))
+		return 0;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	if (unlikely(buf->spoof_kstat))
+		ino = susfs_sus_kstat_spoof_d_ino(buf->orig_sb, ino);
+#endif
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->result = -EOVERFLOW;
 		return -EOVERFLOW;
 	}
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (unlikely(buf->check_sus_path)) {
-		inode = ilookup(buf->sb, ino);
-		if (inode) {
-			if (susfs_is_inode_sus_path(inode)) {
-				iput(inode);
-				return 0;
-			}
-			iput(inode);
-		}
-	}
-#endif
 	buf->result++;
 	dirent = buf->dirent;
 	if (!access_ok(dirent,
@@ -612,17 +652,25 @@ COMPAT_SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
 	if (!f.file)
 		return -EBADF;
 
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	buf.orig_sb = f.file->f_inode->i_sb;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	buf.spoof_kstat = static_branch_unlikely(&susfs_has_sus_kstat) &&
+			  susfs_is_current_app_uid();
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	buf.check_sus_path = susfs_is_current_proc_umounted_app();
+	buf.check_sus_path = static_branch_unlikely(&susfs_has_sus_path) &&
+			     susfs_is_current_proc_umounted_app();
 	if (unlikely(buf.check_sus_path)) {
-		if (f.file->f_inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {
+		if (buf.orig_sb->s_magic == FUSE_SUPER_MAGIC) {
 			path_err = susfs_get_data_path(&path);
 			if (!path_err) {
 				buf.sb = path.dentry->d_inode->i_sb;
 				goto orig_flow;
 			}
 		}
-		buf.sb = f.file->f_inode->i_sb;
+		buf.sb = buf.orig_sb;
 	}
 orig_flow:
 #endif
@@ -649,9 +697,15 @@ struct compat_getdents_callback {
 	struct dir_context ctx;
 	struct compat_linux_dirent __user *current_dir;
 	struct compat_linux_dirent __user *previous;
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	struct super_block *orig_sb;
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	struct super_block *sb;
 	bool check_sus_path;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	bool spoof_kstat;
 #endif
 	int count;
 	int error;
@@ -666,31 +720,26 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
 	compat_ulong_t d_ino;
 	int reclen = ALIGN(offsetof(struct compat_linux_dirent, d_name) +
 		namlen + 2, sizeof(compat_long_t));
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	struct inode *inode;
-#endif
 
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	if (unlikely(buf->check_sus_path) &&
+	    susfs_readdir_should_hide(buf->sb, buf->orig_sb, name, namlen, ino)) {
+		buf->error = 0;
+		return 0;
+	}
+#endif
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	if (unlikely(buf->spoof_kstat))
+		ino = susfs_sus_kstat_spoof_d_ino(buf->orig_sb, ino);
+#endif
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->error = -EOVERFLOW;
 		return -EOVERFLOW;
 	}
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	if (unlikely(buf->check_sus_path)) {
-		inode = ilookup(buf->sb, ino);
-		if (inode) {
-			if (susfs_is_inode_sus_path(inode)) {
-				buf->error = 0;
-				iput(inode);
-				return 0;
-			}
-			iput(inode);
-		}
-	}
-#endif
 	dirent = buf->previous;
 	if (dirent) {
 		if (signal_pending(current))
@@ -742,17 +791,25 @@ COMPAT_SYSCALL_DEFINE3(getdents, unsigned int, fd,
 	if (!f.file)
 		return -EBADF;
 
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+	buf.orig_sb = f.file->f_inode->i_sb;
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	buf.spoof_kstat = static_branch_unlikely(&susfs_has_sus_kstat) &&
+			  susfs_is_current_app_uid();
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	buf.check_sus_path = susfs_is_current_proc_umounted_app();
+	buf.check_sus_path = static_branch_unlikely(&susfs_has_sus_path) &&
+			     susfs_is_current_proc_umounted_app();
 	if (unlikely(buf.check_sus_path)) {
-		if (f.file->f_inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {
+		if (buf.orig_sb->s_magic == FUSE_SUPER_MAGIC) {
 			path_err = susfs_get_data_path(&path);
 			if (!path_err) {
 				buf.sb = path.dentry->d_inode->i_sb;
 				goto orig_flow;
 			}
 		}
-		buf.sb = f.file->f_inode->i_sb;
+		buf.sb = buf.orig_sb;
 	}
 orig_flow:
 #endif

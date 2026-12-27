@@ -701,7 +701,28 @@ static int s_show(struct seq_file *m, void *p)
 			susfs_starts_with(iter->name, "manager_or_root") ||
 			susfs_starts_with(iter->name, "search_manager") ||
 			susfs_starts_with(iter->name, "cache_sid") ||
-			susfs_starts_with(iter->name, "avc_spoof_"))
+			susfs_starts_with(iter->name, "avc_spoof_") ||
+			susfs_starts_with(iter->name, "anon_ksu_") ||
+			susfs_starts_with(iter->name, "is_task_ksu_domain") ||
+			susfs_starts_with(iter->name, "ksuver_override") ||
+			susfs_starts_with(iter->name, "kernel_adb_root_") ||
+			susfs_starts_with(iter->name, "adb_root_") ||
+			susfs_starts_with(iter->name, "sulog_") ||
+			susfs_starts_with(iter->name, "selinux_hide_") ||
+			susfs_starts_with(iter->name, "umount_tw_func") ||
+			susfs_starts_with(iter->name, "my_uname") ||
+			susfs_starts_with(iter->name, "g_watch") ||
+			susfs_starts_with(iter->name, "__initcall_kernelsu_init") ||
+			susfs_starts_with(iter->name, "statfs_by_dentry_wrapper") ||
+			susfs_starts_with(iter->name, "calculate_f_flags_wrapper") ||
+			susfs_starts_with(iter->name, "su_compat_") ||
+			susfs_starts_with(iter->name, "kernel_umount_") ||
+			susfs_starts_with(iter->name, "shell_su_adb_only_") ||
+			susfs_starts_with(iter->name, "handle_zygote_setresuid") ||
+			susfs_starts_with(iter->name, "throne_tracker") ||
+			susfs_starts_with(iter->name, "uid_policy_") ||
+			susfs_starts_with(iter->name, "policy_generation") ||
+			susfs_starts_with(iter->name, "policy_wait"))
 		{
 			return 0;
 		}
