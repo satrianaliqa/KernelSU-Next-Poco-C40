@@ -60,8 +60,15 @@ static struct clk_smd *smd;
 int clk_smd_send_meassage(unsigned int cmd, unsigned int id, unsigned long *data)
 {
 	int ret = 0;
-	struct clk_smd_msg *msg = &smd->snd;
-	struct clk_smd_msg *ack = &smd->rcv;
+	struct clk_smd_msg *msg;
+	struct clk_smd_msg *ack;
+
+	if (!smd || !smd->initialized)
+		return -ENODEV;
+
+	mutex_lock(&smd->lock);
+	msg = &smd->snd;
+	ack = &smd->rcv;
 
 	msg->seq++;
 	msg->id = id;
@@ -84,6 +91,7 @@ int clk_smd_send_meassage(unsigned int cmd, unsigned int id, unsigned long *data
 				msecs_to_jiffies(CLK_SMD_TIMEOUT));
 		if (ret == 0) {
 			pr_err("%s:wait cm4 ack timeout, break out\n", __func__);
+			mutex_unlock(&smd->lock);
 			return -EINVAL;
 		}
 
@@ -95,8 +103,10 @@ int clk_smd_send_meassage(unsigned int cmd, unsigned int id, unsigned long *data
 	}
 
 	*data = ack->frequency;
-	if (ack->status != 0)
+	if (ack->status != 0) {
+		mutex_unlock(&smd->lock);
 		return -EINVAL;
+	}
 
 #ifdef CLK_SMD_DEBUG
 	pr_debug("%s:ack.seq(%d)),id(0x%x),frequency(%lld),action(0x%x),status(%d)\n",
@@ -105,6 +115,7 @@ int clk_smd_send_meassage(unsigned int cmd, unsigned int id, unsigned long *data
 			ack->action, ack->status);
 #endif
 
+	mutex_unlock(&smd->lock);
 	return 0;
 }
 
@@ -127,6 +138,11 @@ int clk_smd_probe(struct platform_device *pdev)
 		return probe_status;
 	}
 
+	smd->dev = &pdev->dev;
+	mutex_init(&smd->lock);
+	init_completion(&cmd_complete);
+	dev_set_drvdata(&pdev->dev, smd);
+
 	probe_status = bridge_name_open("CLK", 1, &smd->ch,
 					smd, clk_smd_notify);
 
@@ -134,11 +150,6 @@ int clk_smd_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "no bridge channel(%d)\n", probe_status);
 		goto free;
 	}
-
-	smd->dev = &pdev->dev;
-	mutex_init(&smd->lock);
-	init_completion(&cmd_complete);
-	dev_set_drvdata(&pdev->dev, smd);
 
 #ifdef CLK_SMD_LOOP
 	pr_debug("%s:before bus_smd_send_meassage\n", __func__);
@@ -151,6 +162,7 @@ int clk_smd_probe(struct platform_device *pdev)
 	return 0;
 free:
 	devm_kfree(&pdev->dev, smd);
+	smd = NULL;
 
 	return probe_status;
 }
