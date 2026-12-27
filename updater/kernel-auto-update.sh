@@ -23,6 +23,7 @@ ORS="/cache/recovery/openrecoveryscript"
 
 LOG_FILE="$STATE_DIR/updater.log"
 PID_FILE="$STATE_DIR/daemon.pid"
+LOCK_DIR="$STATE_DIR/daemon.lock"
 INSTALLED_FILE="$STATE_DIR/installed_version"
 PENDING_FILE="$STATE_DIR/pending_version"
 VERIFY_FILE="$STATE_DIR/verifying_version"
@@ -62,7 +63,11 @@ log() {
         local sz
         sz="$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)"
         if [ "$sz" -gt "$LOG_MAX_BYTES" ]; then
-            tail -n 300 "$LOG_FILE" > "${LOG_FILE}.tmp" && mv "${LOG_FILE}.tmp" "$LOG_FILE"
+            if tail -n 300 "$LOG_FILE" > "${LOG_FILE}.tmp.$$"; then
+                mv -f "${LOG_FILE}.tmp.$$" "$LOG_FILE"
+            else
+                rm -f "${LOG_FILE}.tmp.$$"
+            fi
         fi
     fi
 }
@@ -81,6 +86,20 @@ is_daemon_pid_alive() {
 cleanup_pid() {
     if [ "$(read_file "$PID_FILE")" = "$$" ]; then
         rm -f "$PID_FILE"
+        rmdir "$LOCK_DIR" 2>/dev/null || true
+    fi
+}
+
+get_uptime_sec() {
+    local up
+    if [ -r /proc/uptime ]; then
+        up="$(awk '{ print int($1) }' /proc/uptime 2>/dev/null)"
+        case "$up" in
+            ''|*[!0-9]*) date +%s ;;
+            *) echo "$up" ;;
+        esac
+    else
+        date +%s
     fi
 }
 
@@ -89,7 +108,14 @@ read_file() {
 }
 
 write_file() {
-    printf '%s\n' "$2" > "$1"
+    local target="$1" val="$2" tmp
+    tmp="${target}.tmp.$$"
+    if printf '%s\n' "$val" > "$tmp"; then
+        mv -f "$tmp" "$target"
+    else
+        rm -f "$tmp"
+        return 1
+    fi
 }
 
 is_failed_version() {
@@ -139,10 +165,17 @@ verify_zip() {
 # ==============================================================================
 
 fetch_latest_release() {
-    curl -fsSL --connect-timeout 15 --max-time 45 \
+    local tmp
+    tmp="${JSON_CACHE}.tmp.$$"
+    if curl -fsSL --connect-timeout 15 --max-time 45 \
         -H "User-Agent: $UA" \
         -H "Accept: application/vnd.github+json" \
-        "$API_URL" -o "$JSON_CACHE" 2>/dev/null
+        "$API_URL" -o "$tmp" 2>/dev/null; then
+        mv -f "$tmp" "$JSON_CACHE"
+    else
+        rm -f "$tmp"
+        return 1
+    fi
 }
 
 # Flatten GitHub Release JSON (works on BOTH compact single-line and pretty multi-line JSON
@@ -170,42 +203,54 @@ parse_tag_name() {
 parse_flash_asset() {
     normalize_release_json | awk '
     BEGIN {
-        in_assets=0; name=""; size=""; url="";
+        in_assets=0; depth=0;
+        name=""; size=""; url="";
         best_name=""; best_size=""; best_url="";
         fb_name=""; fb_size=""; fb_url="";
     }
-    /"assets"[[:space:]]*:/ { in_assets=1; next }
-    in_assets && /"tarball_url"[[:space:]]*:/ { in_assets=0 }
+    /"assets"[[:space:]]*:/ { in_assets=1; depth=0; next }
     !in_assets { next }
+    depth == 0 && /"tarball_url"[[:space:]]*:/ { in_assets=0; next }
+    /^[[:space:]]*\{[[:space:]]*$/ {
+        depth++
+        if (depth == 1) { name=""; size=""; url="" }
+        next
+    }
+    /^[[:space:]]*\}[[:space:]]*,?[[:space:]]*$/ {
+        if (depth == 1) {
+            if (name ~ /\.zip$/ && name !~ /Smart-Kernel-Updater/ && url != "") {
+                if (name ~ /-flash\.zip$/) {
+                    best_name=name; best_size=size; best_url=url
+                } else if (fb_name == "") {
+                    fb_name=name; fb_size=size; fb_url=url
+                }
+            }
+            name=""; size=""; url=""
+        }
+        if (depth > 0) depth--
+        next
+    }
+    depth != 1 { next }
     /"name"[[:space:]]*:[[:space:]]*"/ {
         line=$0
         sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", line)
         sub(/".*/, "", line)
-        if (line ~ /\.zip$/ && line !~ /Smart-Kernel-Updater/) {
-            name=line; size=""; url=""
-        } else if (line ~ /^github-actions\[bot\]$/) {
-            # Ignore uploader login inside asset object
-        } else {
-            name=""
-        }
+        name=line
+        next
     }
-    name != "" && /"size"[[:space:]]*:/ {
+    /"size"[[:space:]]*:/ {
         line=$0
         sub(/.*"size"[[:space:]]*:[[:space:]]*/, "", line)
         sub(/[^0-9].*/, "", line)
         size=line
+        next
     }
-    name != "" && /"browser_download_url"[[:space:]]*:/ {
+    /"browser_download_url"[[:space:]]*:[[:space:]]*"/ {
         line=$0
         sub(/.*"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", line)
         sub(/".*/, "", line)
         url=line
-        if (name ~ /-flash\.zip$/) {
-            best_name=name; best_size=size; best_url=url
-        } else if (fb_name == "") {
-            fb_name=name; fb_size=size; fb_url=url
-        }
-        name=""; size=""; url=""
+        next
     }
     END {
         if (best_url != "") {
@@ -219,27 +264,38 @@ parse_flash_asset() {
 # Extract SHA256SUMS.txt URL if published alongside the release
 parse_sums_url() {
     normalize_release_json | awk '
-    BEGIN { in_assets=0; name=""; url=""; }
-    /"assets"[[:space:]]*:/ { in_assets=1; next }
-    in_assets && /"tarball_url"[[:space:]]*:/ { in_assets=0 }
+    BEGIN { in_assets=0; depth=0; name=""; url=""; }
+    /"assets"[[:space:]]*:/ { in_assets=1; depth=0; next }
     !in_assets { next }
+    depth == 0 && /"tarball_url"[[:space:]]*:/ { in_assets=0; next }
+    /^[[:space:]]*\{[[:space:]]*$/ {
+        depth++
+        if (depth == 1) { name=""; url="" }
+        next
+    }
+    /^[[:space:]]*\}[[:space:]]*,?[[:space:]]*$/ {
+        if (depth == 1 && name == "SHA256SUMS.txt" && url != "") {
+            print url
+            exit
+        }
+        if (depth == 1) { name=""; url="" }
+        if (depth > 0) depth--
+        next
+    }
+    depth != 1 { next }
     /"name"[[:space:]]*:[[:space:]]*"/ {
         line=$0
         sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", line)
         sub(/".*/, "", line)
-        if (line == "SHA256SUMS.txt") {
-            name=line; url=""
-        } else {
-            name=""
-        }
+        name=line
+        next
     }
-    name != "" && /"browser_download_url"[[:space:]]*:/ {
+    /"browser_download_url"[[:space:]]*:[[:space:]]*"/ {
         line=$0
         sub(/.*"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", line)
         sub(/".*/, "", line)
         url=line
-        print url
-        exit
+        next
     }'
 }
 
@@ -336,11 +392,15 @@ check_and_download() {
     get_running_kernel_id
     local tag_ver="${tag#v}"
     if [ -n "$RUNNING_VER" ] && [ -n "$RUNNING_SHA" ]; then
-        if [ "$RUNNING_VER" = "$tag_ver" ] && echo "$asset_name" | grep -q "$RUNNING_SHA"; then
-            log "[CHECK] Kernel aktif ($RUNNING_VER / $RUNNING_SHA) sudah cocok dengan release terbaru ($version_id). Auto-mark installed & Skip."
-            write_file "$INSTALLED_FILE" "$version_id"
-            rm -f "$PENDING_FILE" "$VERIFY_FILE" "$ATTEMPTS_FILE"
-            return 0
+        if [ "$RUNNING_VER" = "$tag_ver" ]; then
+            case "$asset_name" in
+                *"-${RUNNING_SHA}-"*)
+                    log "[CHECK] Kernel aktif ($RUNNING_VER / $RUNNING_SHA) sudah cocok dengan release terbaru ($version_id). Auto-mark installed & Skip."
+                    write_file "$INSTALLED_FILE" "$version_id"
+                    rm -f "$PENDING_FILE" "$VERIFY_FILE" "$ATTEMPTS_FILE"
+                    return 0
+                    ;;
+            esac
         fi
     fi
 
@@ -456,8 +516,12 @@ get_battery_info() {
     else
         BAT_CHARGING=0
     fi
-    [ -z "$BAT_LEVEL" ] && BAT_LEVEL=0
-    [ -z "$BAT_TEMP" ] && BAT_TEMP=999
+    case "$BAT_LEVEL" in
+        ''|*[!0-9]*) BAT_LEVEL=0 ;;
+    esac
+    case "$BAT_TEMP" in
+        ''|*[!0-9-]*) BAT_TEMP=999 ;;
+    esac
 }
 
 is_screen_off() {
@@ -465,7 +529,14 @@ is_screen_off() {
 }
 
 is_in_call() {
-    dumpsys telephony.registry 2>/dev/null | grep "mCallState=" | grep -vq "mCallState=0"
+    dumpsys telephony.registry 2>/dev/null | awk '
+        /Local Logs:/ { exit }
+        /mCallState=/ {
+            found = 1
+            if ($0 !~ /mCallState=0([^0-9]|$)/) active = 1
+        }
+        END { exit (active ? 0 : 1) }
+    '
 }
 
 is_media_playing() {
@@ -625,12 +696,20 @@ show_status() {
         echo "  (kosong)"
     fi
 
-    check_gates
-    local gate_rc=$?
+    local gate_label
+    if check_gates; then
+        gate_label="AMAN"
+    else
+        gate_label="TUNDA"
+    fi
     echo "Battery       : ${BAT_LEVEL}% (charging=$BAT_CHARGING, temp=${BAT_TEMP}/10 C)"
-    echo "Gate status   : $([ $gate_rc -eq 0 ] && echo 'AMAN' || echo 'TUNDA') — $GATE_REASON"
+    echo "Gate status   : $gate_label — $GATE_REASON"
     echo "=== 10 Log Terakhir ==="
-    [ -f "$LOG_FILE" ] && tail -n 10 "$LOG_FILE" || echo "(belum ada log)"
+    if [ -f "$LOG_FILE" ]; then
+        tail -n 10 "$LOG_FILE"
+    else
+        echo "(belum ada log)"
+    fi
 }
 
 mark_installed_latest() {
@@ -657,13 +736,21 @@ run_daemon() {
     init_dirs
 
     local old_pid
-    old_pid="$(read_file "$PID_FILE")"
-    if is_daemon_pid_alive "$old_pid"; then
-        echo "[INFO] Daemon sudah berjalan (PID $old_pid)."
-        exit 0
-    elif [ -n "$old_pid" ]; then
-        log "[DAEMON] PID lama ($old_pid) stale/dipakai proses lain; mengambil alih."
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+        old_pid="$(read_file "$PID_FILE")"
+        if is_daemon_pid_alive "$old_pid"; then
+            echo "[INFO] Daemon sudah berjalan (PID $old_pid)."
+            exit 0
+        fi
+        log "[DAEMON] Lock/PID lama (${old_pid:-kosong}) stale; membersihkan dan mengambil alih."
+        rm -f "$PID_FILE"
+        rmdir "$LOCK_DIR" 2>/dev/null || true
+        if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+            echo "[INFO] Daemon lain baru saja mengambil lock. Keluar."
+            exit 0
+        fi
     fi
+
     write_file "$PID_FILE" "$$"
     trap 'cleanup_pid' EXIT
     trap 'cleanup_pid; exit 130' INT
@@ -682,15 +769,17 @@ run_daemon() {
     local last_logged_pending=""
 
     while true; do
-        local now last_check elapsed
+        local now up_now last_check elapsed
         now="$(date +%s)"
         last_check="$(read_file "$LAST_CHECK_FILE")"
         [ -z "$last_check" ] && last_check=0
         elapsed=$((now - last_check))
 
-        if [ "$elapsed" -ge "$CHECK_INTERVAL" ]; then
+        if [ "$elapsed" -lt 0 ] || [ "$elapsed" -ge "$CHECK_INTERVAL" ]; then
             check_and_download
         fi
+
+        up_now="$(get_uptime_sec)"
 
         if [ -f "$MODULE_DIR/disable" ]; then
             log "[DAEMON] Modul dinonaktifkan dari manager. Berhenti."
@@ -714,14 +803,14 @@ run_daemon() {
             fi
 
             if is_screen_off; then
-                [ "$screen_off_since" -eq 0 ] && screen_off_since="$now"
+                [ "$screen_off_since" -eq 0 ] && screen_off_since="$up_now"
             else
                 screen_off_since=0
             fi
 
             if check_gates; then
                 local off_dur
-                off_dur=$((now - screen_off_since))
+                off_dur=$((up_now - screen_off_since))
                 if [ "$screen_off_since" -gt 0 ] && [ "$off_dur" -ge "$SCREEN_OFF_MIN_SECONDS" ]; then
                     log "[GATE] Semua syarat aman & layar mati selama ${off_dur}s! Menjalankan auto-flash..."
                     execute_flash "auto"
