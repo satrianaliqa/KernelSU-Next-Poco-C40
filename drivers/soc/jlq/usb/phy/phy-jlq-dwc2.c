@@ -1086,11 +1086,23 @@ static int jlq_dwc2_otg_remove(struct platform_device *pdev)
 
 	jlq_otg = platform_get_drvdata(pdev);
 
+	if (jlq_otg->phy.id_edev)
+		extcon_unregister_notifier(jlq_otg->phy.id_edev,
+					   EXTCON_USB_HOST, &jlq_otg->phy.id_nb);
+	if (jlq_otg->phy.edev)
+		extcon_unregister_notifier(jlq_otg->phy.edev,
+					   EXTCON_USB, &jlq_otg->phy.vbus_nb);
+
+	cancel_delayed_work_sync(&jlq_otg->sm_work);
+	if (jlq_otg->sm_usb_wq)
+		destroy_workqueue(jlq_otg->sm_usb_wq);
+
+	usb_remove_phy(&jlq_otg->phy);
+
 	if (jlq_otg->typec_port)
 		typec_unregister_port(jlq_otg->typec_port);
 	wakeup_source_unregister(jlq_otg->wakesrc);
-
-	usb_remove_phy(&jlq_otg->phy);
+	jlq_dwc2_otg_phy_enable_power(jlq_otg, false);
 
 	return 0;
 }
