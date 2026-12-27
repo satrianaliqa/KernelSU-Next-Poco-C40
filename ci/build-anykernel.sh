@@ -20,7 +20,7 @@ SUSFS_VER="$(grep -E '^#define SUSFS_VERSION ' "${ROOT_DIR}/include/linux/susfs.
 SUSFS_VER="${SUSFS_VER:-unknown}"
 
 KSU_FLAVOR="${KSU_FLAVOR:-KernelSU-Next}"
-KSU_LABEL="${KSU_LABEL:-KernelSU-Next v3.4.0-legacy}"
+KSU_LABEL="${KSU_LABEL:-KernelSU-Next v3.4.2-legacy}"
 
 DEBUG_SUFFIX=""
 DEBUG_LABEL=""
@@ -34,7 +34,7 @@ if [[ -n "${RELEASE_VERSION:-}" ]]; then
 	APP_VER="${RELEASE_VERSION#v}"
 else
 	LATEST_TAG="$(git -C "${ROOT_DIR}" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname \
-		| grep -E '^v[0-9]+\.[0-9]+\.[0-9]{3}$' | head -n 1 || true)"
+		| grep -E '^v[0-9]+\.[0-9]+\.[0-9]{3,}$' | head -n 1 || true)"
 	APP_VER="${LATEST_TAG#v}"
 	APP_VER="${APP_VER:-1.0.000}"
 fi
@@ -43,6 +43,10 @@ if [[ "${APP_VER}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
 fi
 
 KERNEL_STRING="${KSU_LABEL} + SUSFS ${SUSFS_VER}${DEBUG_LABEL} (POCO C40 / frost)"
+if [[ "${KERNEL_STRING}" == *"'"* ]]; then
+	echo "KERNEL_STRING must not contain single quotes: ${KERNEL_STRING}" >&2
+	exit 1
+fi
 ZIP_NAME="POCO-C40-${KSU_FLAVOR}-${APP_VER}${DEBUG_SUFFIX}-${SHORT_SHA}-flash.zip"
 ZIP_PATH="${OUT_DIR}/${ZIP_NAME}"
 
@@ -54,17 +58,32 @@ git clone --filter=blob:none --no-checkout \
 git -C "${WORK_DIR}/ak3" checkout --detach "${AK3_COMMIT}"
 
 # Skip mount_apex to prevent TWRP losetup hang on POCO C40 (frost / JR510)
+UPDATE_BINARY="${WORK_DIR}/ak3/META-INF/com/google/android/update-binary"
 sed -i 's/^[[:space:]]*mount_apex;$/    : # mount_apex skipped (avoids TWRP losetup hang on frost)/' \
-	"${WORK_DIR}/ak3/META-INF/com/google/android/update-binary"
+	"${UPDATE_BINARY}"
+if grep -Eq '^[[:space:]]*mount_apex;' "${UPDATE_BINARY}"; then
+	echo "Failed to disable mount_apex in AnyKernel3 update-binary." >&2
+	exit 1
+fi
+if ! grep -q 'mount_apex skipped' "${UPDATE_BINARY}"; then
+	echo "Expected mount_apex skip marker not found in AnyKernel3 update-binary." >&2
+	exit 1
+fi
 
 rm -rf "${WORK_DIR}/ak3/.git" "${WORK_DIR}/ak3/README.md" "${WORK_DIR}/ak3/LICENSE" \
 	"${WORK_DIR}/ak3/.github" "${WORK_DIR}/ak3/modules" "${WORK_DIR}/ak3/patch" \
 	"${WORK_DIR}/ak3/ramdisk" "${WORK_DIR}/ak3/Image.gz"
 
 cp -f "${IMAGE}" "${WORK_DIR}/ak3/Image.gz"
-sed "s|__KERNEL_STRING__|${KERNEL_STRING}|g" \
-	"${ROOT_DIR}/anykernel/anykernel.sh" > "${WORK_DIR}/ak3/anykernel.sh"
+awk -v repl="${KERNEL_STRING}" '{
+	token = "__KERNEL_STRING__"
+	while ((pos = index($0, token)) > 0) {
+		$0 = substr($0, 1, pos - 1) repl substr($0, pos + length(token))
+	}
+	print
+}' "${ROOT_DIR}/anykernel/anykernel.sh" > "${WORK_DIR}/ak3/anykernel.sh"
 chmod 755 "${WORK_DIR}/ak3/anykernel.sh"
+sh -n "${WORK_DIR}/ak3/anykernel.sh"
 
 rm -f "${ZIP_PATH}"
 (cd "${WORK_DIR}/ak3" && zip -r9 "${ZIP_PATH}" . -x '*.git*')
