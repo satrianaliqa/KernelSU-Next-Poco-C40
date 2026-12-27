@@ -60,8 +60,8 @@ static int ureg_hwreg_read(char *buf)
 	mem_base = strim(buf);
 	base = simple_strtoul(mem_base, &mem_size, 0);
 
-	if (base > U32_MAX)
-		return 0;
+	if (base > U32_MAX || (base & 3))
+		return -EINVAL;
 
 	mem_size = strim(mem_size);
 	if (mem_size != NULL)
@@ -111,28 +111,28 @@ static int ureg_hwreg_write(char *buf)
 {
 	char *mem_size = NULL;
 	char *mem_base = buf;
-	int addr = 0, value = 0;
+	unsigned long addr = 0, value = 0;
 	void *__iomem va;
 
 	mem_base = strim(buf);
 	addr = simple_strtoul(mem_base, &mem_size, 0);
-	if (addr > U32_MAX)
-		return 0;
+	if (addr > U32_MAX || (addr & 3))
+		return -EINVAL;
 
 	mem_size = strim(mem_size);
 	if (mem_size != NULL)
 		value = simple_strtoul(mem_size, NULL, 0);
 
-	pr_err("write 0x%x with 0x%x\n", addr, value);
+	pr_err("write 0x%lx with 0x%lx\n", addr, value);
 
 	va = ioremap(addr, PAGE_SIZE);
 	if (!va) {
-		pr_err("ioremap failed for 0x%x\n", addr);
-		return 0;
+		pr_err("ioremap failed for 0x%lx\n", addr);
+		return -ENOMEM;
 	}
 
 	writel(value, va);
-	pr_err("write update 0x%x with 0x%x\n", addr, readl(va));
+	pr_err("write update 0x%lx with 0x%x\n", addr, readl(va));
 
 	iounmap(va);
 	return 0;
@@ -233,8 +233,9 @@ static int devm_proc_open_show(struct seq_file *m, void *v)
 	mem_base = strim(dev_data->devm_ptr);
 	if (mem_base != NULL) {
 		base = simple_strtoul(mem_base, &mem_size, 0);
-		if (base > U32_MAX) {
-			seq_printf(m, "io excees 0x%x\n", U32_MAX);
+		if (base > U32_MAX || (base & 3)) {
+			seq_printf(m, "invalid io base 0x%lx (max 0x%x, 4-byte aligned)\n",
+				   base, U32_MAX);
 			goto out;
 		}
 	} else {
@@ -320,20 +321,27 @@ static const struct file_operations devm_proc_fops = {
 
 static int __init ureg_proc_init(void)
 {
-	ureg_dir = proc_mkdir("dev_reg", NULL);
-	if (ureg_dir)
-		proc_create("control", 0, ureg_dir, &ureg_proc_fops);
-	if (ureg_dir)
-		proc_create("devm", 0, ureg_dir, &devm_proc_fops);
-
 	dev_data = kzalloc(sizeof(struct devm_data), GFP_KERNEL);
+	if (!dev_data)
+		return -ENOMEM;
 	mutex_init(&dev_data->lock);
+
+	ureg_dir = proc_mkdir("dev_reg", NULL);
+	if (!ureg_dir) {
+		kfree(dev_data);
+		dev_data = NULL;
+		return -ENOMEM;
+	}
+	proc_create("control", 0, ureg_dir, &ureg_proc_fops);
+	proc_create("devm", 0, ureg_dir, &devm_proc_fops);
 	return 0;
 }
 
 static void __exit ureg_proc_exit(void)
 {
 	proc_remove(ureg_dir);
+	kfree(dev_data);
+	dev_data = NULL;
 }
 
 module_init(ureg_proc_init);
