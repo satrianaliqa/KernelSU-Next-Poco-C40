@@ -93,6 +93,7 @@ struct camille_dev {
 	u32 is_enabled : 1;
 	int irq;
 	spinlock_t shadow_lock;
+	struct mutex ioctl_lock;
 	bool shadow_update_completed;
 #ifndef CONFIG_JLQ_BACKLIGHT
 	struct led_classdev backlight_led;
