@@ -469,8 +469,12 @@ static int jlq_socinfo_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "create proc %s failed\n", SERAIL_NUM);
 
 	js->soc_dev = soc_device_register(&js->attr);
-	if (IS_ERR(js->soc_dev))
+	if (IS_ERR(js->soc_dev)) {
+		if (js->proc_entry)
+			proc_remove(js->proc_entry);
+		socinfo = NULL;
 		return PTR_ERR(js->soc_dev);
+	}
 
 	platform_set_drvdata(pdev, js);
 
@@ -482,6 +486,14 @@ static int jlq_socinfo_probe(struct platform_device *pdev)
 static int jlq_socinfo_remove(struct platform_device *pdev)
 {
 	struct jlq_socinfo *js = platform_get_drvdata(pdev);
+
+	if (!js)
+		return 0;
+
+	if (jlq_socinfo_data == js)
+		jlq_socinfo_data = NULL;
+	if (socinfo == &js->info)
+		socinfo = NULL;
 
 	if (js->proc_entry)
 		proc_remove(js->proc_entry);
