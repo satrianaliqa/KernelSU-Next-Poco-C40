@@ -14,15 +14,14 @@ on:
         default: false
         type: boolean
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
-
 jobs:
   sync:
     name: Merge dev into main (non-debug)
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
     steps:
       - name: Check out main
         uses: actions/checkout@v4
@@ -31,6 +30,7 @@ jobs:
           fetch-depth: 0
 
       - name: Merge origin/dev preserving main non-debug config
+        id: merge
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -42,6 +42,7 @@ jobs:
 
           if git merge-base --is-ancestor origin/dev HEAD; then
             echo "main already contains origin/dev; nothing new to merge."
+            echo "merged=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -52,8 +53,10 @@ jobs:
           sed -i 's/^CONFIG_KSU_SUSFS_ENABLE_LOG=y$/# CONFIG_KSU_SUSFS_ENABLE_LOG is not set/' configs/ksu-next.fragment
           sed -i 's/^# CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS is not set$/CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y/' configs/ksu-next.fragment
 
-          # Restore main's non-debug CI config checker from HEAD
-          git checkout HEAD -- ci/check-kernel-config.sh
+          # Assert all 3 production flags are strictly enforced
+          grep -Fxq '# CONFIG_KSU_DEBUG is not set' configs/ksu-next.fragment
+          grep -Fxq '# CONFIG_KSU_SUSFS_ENABLE_LOG is not set' configs/ksu-next.fragment
+          grep -Fxq 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' configs/ksu-next.fragment
 
           bash -n ci/check-kernel-config.sh
           sh -n anykernel/anykernel.sh
@@ -63,6 +66,7 @@ jobs:
 
           if [ "$DRY_RUN" = "true" ]; then
             echo "Dry run enabled; skipping commit and push."
+            echo "merged=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -70,11 +74,12 @@ jobs:
           git add -A
           git commit -m "release(${TAG_LABEL}): sync dev into main (non-debug)"
           git push origin main
+          echo "merged=true" >> "$GITHUB_OUTPUT"
 
   build-and-release:
     name: Build main and publish release
     needs: sync
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run && needs.sync.outputs.merged == 'true' }}
     permissions:
       contents: write
       id-token: write
