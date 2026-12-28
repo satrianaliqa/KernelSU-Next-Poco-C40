@@ -3937,12 +3937,12 @@ static int arm_smmu_device_resume(struct device *dev)
 	int ret;
 	struct arm_smmu_device *smmu = dev_get_drvdata(dev);
 
-	dev_err(dev, "%s\n", __func__);
+	dev_dbg(dev, "%s\n", __func__);
 
 	smmu_tcu_powerup(smmu);
 
 	ret = readl(smmu->lpm_base + PMU_TCU_PD_CTL);
-	dev_err(dev, "%s, PMU_TCU_PD_CTL=0x%x\n", __func__, ret);
+	dev_dbg(dev, "%s, PMU_TCU_PD_CTL=0x%x\n", __func__, ret);
 	/* Reset the device */
 	ret = arm_smmu_device_reset(smmu, false);
 	if (ret)
@@ -3958,7 +3958,7 @@ static int arm_smmu_device_suspend(struct device *dev)
 	unsigned int ret;
 	struct arm_smmu_device *smmu = dev_get_drvdata(dev);
 
-	dev_err(dev, "%s\n", __func__);
+	dev_dbg(dev, "%s\n", __func__);
 
 	arm_smmu_device_disable(smmu);
 
@@ -3967,7 +3967,7 @@ static int arm_smmu_device_suspend(struct device *dev)
 	smmu_tcu_poweroff(smmu);
 
 	ret = readl(smmu->lpm_base + PMU_TCU_PD_CTL);
-	dev_err(dev, "%s, PMU_TCU_PD_CTL=0x%x\n", __func__, ret);
+	dev_dbg(dev, "%s, PMU_TCU_PD_CTL=0x%x\n", __func__, ret);
 
 	return 0;
 }

@@ -68,7 +68,7 @@ static void populate_error_injection_list(struct error_injection_entry *start,
 
 		if (!kernel_text_address(entry) ||
 		    !kallsyms_lookup_size_offset(entry, &size, &offset)) {
-			pr_err("Failed to find error inject entry at %p\n",
+			pr_debug("Failed to find error inject entry at %p\n",
 				(void *)entry);
 			continue;
 		}

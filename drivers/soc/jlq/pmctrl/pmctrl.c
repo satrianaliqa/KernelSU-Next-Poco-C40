@@ -45,10 +45,10 @@ static ssize_t alive_store(struct  kobject *kobj, struct kobj_attribute *attr,
 		return -EINVAL;
 	}
 
-	if ((val < 0) && (val > 100))
+	if (val > 100)
 	{
 		pmctl_debug("Don't support this command!!!\n");
-		return -EINVAL;;
+		return -EINVAL;
 	}
 
 	ack = pmctrl_send_wait_ack_msg(PMCTL_MSG_GET_STATE, val, NULL);
@@ -232,6 +232,12 @@ struct pmctl_msg *pmctrl_send_wait_ack_msg(unsigned int cmd, unsigned int id, un
 	ack->status = SMD_EVENT_ERR;
 	atomic_set(&pmctrl->ack, 0);
 	ret = bridge_write(pmctrl->ch, (const char *)msg, sizeof(*msg));
+	if (ret < 0)
+	{
+		pmctl_debug("scp bridge_write error: %d\n", ret);
+		mutex_unlock(&pmctrl->lock);
+		return ack;
+	}
 
 	while (1)
 	{
