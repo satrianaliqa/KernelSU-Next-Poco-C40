@@ -116,13 +116,13 @@ static int ddr_set_freq_handler(struct device *dev, struct df_ddr_data *data,
 	spin_lock(&data->lock);
 	ddr_idx = data->cur_ddr_idx;
 	spin_unlock(&data->lock);
-	cur_freq = data->ddr_freq_tbl[ddr_idx];
 	if ((ddr_idx >= data->ddr_freq_tbl_len) ||
 		(ddr_idx < 0)) {
 		ddr_debug("%s: invalid ddr_idx %u\n",
 		__func__, ddr_idx);
 		return -EINVAL;
 	}
+	cur_freq = data->ddr_freq_tbl[ddr_idx];
 
 	/*Search target freq idx */
 	ddr_idx = -1;
@@ -287,7 +287,7 @@ static ssize_t ddrfc_freq_store(struct device *dev, struct device_attribute *att
 {
 	struct platform_device *pdev;
 	struct df_ddr_data *data;
-	unsigned long freq;
+	unsigned long freq = 0;
 	int ret;
 
 	pdev = container_of(dev, struct platform_device, dev);
@@ -298,7 +298,7 @@ static ssize_t ddrfc_freq_store(struct device *dev, struct device_attribute *att
 		return -EPERM;
 	}
 
-	if (kstrtoint(buf, 10, (int *)&freq)) {
+	if (kstrtoul(buf, 10, &freq)) {
 		ddr_debug("ddr_freq to set ddr rate(unit hz)\n");
 			return -EINVAL;
 	}
@@ -306,7 +306,7 @@ static ssize_t ddrfc_freq_store(struct device *dev, struct device_attribute *att
 	/*direct vote to scp*/
 	ret = ddr_set_freq_handler(dev, data, &freq);
 	if (ret != -EINVAL)
-		ddr_debug("set ddr freq = %dhz succeeded! \n", freq);
+		ddr_debug("set ddr freq = %luhz succeeded! \n", freq);
 
 	return size;
 }
@@ -347,7 +347,7 @@ static ssize_t scp_bm_state_store(struct device *dev, struct device_attribute *a
 	is_worked = !!is_worked;
 	ret = ddr_set_bm_handler(data, is_worked);
 	if (ret != -EINVAL)
-		ddr_debug("%d scp bm succeeded! \n", ((is_worked == 0) ? "DISABLE" : "ENABLE"));
+		ddr_debug("%s scp bm succeeded! \n", ((is_worked == 0) ? "DISABLE" : "ENABLE"));
 
 	return size;
 }
@@ -432,18 +432,14 @@ static ssize_t ddr_bw_params_store(struct device *dev, struct device_attribute *
 {
 	struct platform_device *pdev;
 	struct df_ddr_data *data;
-	unsigned int bw_param = 0, bw_cmd = 0;
+	unsigned long bw_param = 0;
+	unsigned int bw_cmd = 0;
 	int ret;
-	char tmpbuf[10], *p;
 
 	pdev = container_of(dev, struct platform_device, dev);
 	data = platform_get_drvdata(pdev);
 
-	memset(tmpbuf, 0x00, sizeof(tmpbuf));
-	memcpy(tmpbuf, buf, strlen(buf));
-	p = tmpbuf;
-
-	if (!p || !*p || kstrtoint(p, 10, &bw_param))
+	if (kstrtoul(buf, 10, &bw_param))
 		return -EINVAL;
 	if (bw_param > 100)
 		return -EINVAL;
@@ -457,7 +453,7 @@ static ssize_t ddr_bw_params_store(struct device *dev, struct device_attribute *
 	else
 		return -EINVAL;
 
-	ret = data->dfmail->mail_msg(bw_cmd, (unsigned long *)&bw_param);
+	ret = data->dfmail->mail_msg(bw_cmd, &bw_param);
 	if (ret != -EINVAL)
 		ddr_debug("Set bw param succeeded! \n");
 
@@ -856,8 +852,6 @@ static int ddr_devfreq_probe(struct platform_device *pdev)
 err_file_create:
 	devfreq_remove_device(data->df);
 err_devfreq:
-	if (data)
-		kfree(data);
 	return ret;
 }
 
@@ -871,8 +865,6 @@ static int ddr_devfreq_remove(struct platform_device *pdev)
 	devfreq_cooling_unregister(data->cdev);
 	cancel_work_sync(&data->dfs_wk);
 	destroy_workqueue(ddr_DFSwq);
-	kfree(data);
-	kfree(data->dfc_power);
 
 	return 0;
 }

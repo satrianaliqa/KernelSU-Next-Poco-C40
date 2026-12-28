@@ -665,9 +665,12 @@ static int s_show(struct seq_file *m, void *p)
 			   iter->type, iter->name);
 #else
 	{
-		if (susfs_starts_with(iter->name, "ksu_") ||
-			susfs_starts_with(iter->name, "__ksu_") ||
-			susfs_starts_with(iter->name, "susfs_") ||
+		if (strstr(iter->name, "kernelsu") ||
+			strstr(iter->name, "susfs") ||
+			strstr(iter->name, "selinux_hide") ||
+			strstr(iter->name, "ksu_") ||
+			strstr(iter->name, "_ksu") ||
+			strstr(iter->name, "sulog") ||
 			susfs_starts_with(iter->name, "ksud") ||
 			susfs_starts_with(iter->name, "is_ksu_") ||
 			susfs_starts_with(iter->name, "is_manager_") ||
@@ -676,7 +679,6 @@ static int s_show(struct seq_file *m, void *p)
 			susfs_starts_with(iter->name, "track_throne") ||
 			susfs_starts_with(iter->name, "on_post_fs_data") ||
 			susfs_starts_with(iter->name, "try_umount") ||
-			susfs_starts_with(iter->name, "kernelsu") ||
 			susfs_starts_with(iter->name, "__initcall__kmod_kernelsu") ||
 			susfs_starts_with(iter->name, "apply_kernelsu") ||
 			susfs_starts_with(iter->name, "handle_sepolicy") ||
@@ -707,8 +709,6 @@ static int s_show(struct seq_file *m, void *p)
 			susfs_starts_with(iter->name, "ksuver_override") ||
 			susfs_starts_with(iter->name, "kernel_adb_root_") ||
 			susfs_starts_with(iter->name, "adb_root_") ||
-			susfs_starts_with(iter->name, "sulog_") ||
-			susfs_starts_with(iter->name, "selinux_hide_") ||
 			susfs_starts_with(iter->name, "umount_tw_func") ||
 			susfs_starts_with(iter->name, "my_uname") ||
 			susfs_starts_with(iter->name, "g_watch") ||
@@ -722,7 +722,99 @@ static int s_show(struct seq_file *m, void *p)
 			susfs_starts_with(iter->name, "throne_tracker") ||
 			susfs_starts_with(iter->name, "uid_policy_") ||
 			susfs_starts_with(iter->name, "policy_generation") ||
-			susfs_starts_with(iter->name, "policy_wait"))
+			susfs_starts_with(iter->name, "policy_wait") ||
+			susfs_starts_with(iter->name, "do_grant_root") ||
+			susfs_starts_with(iter->name, "do_get_info") ||
+			susfs_starts_with(iter->name, "do_report_event") ||
+			susfs_starts_with(iter->name, "do_set_sepolicy") ||
+			susfs_starts_with(iter->name, "do_check_safemode") ||
+			susfs_starts_with(iter->name, "do_new_get_allow_list") ||
+			susfs_starts_with(iter->name, "do_new_get_deny_list") ||
+			susfs_starts_with(iter->name, "do_get_allow_list") ||
+			susfs_starts_with(iter->name, "do_get_deny_list") ||
+			susfs_starts_with(iter->name, "do_uid_granted_root") ||
+			susfs_starts_with(iter->name, "do_uid_should_umount") ||
+			susfs_starts_with(iter->name, "do_get_manager_appid") ||
+			susfs_starts_with(iter->name, "do_get_app_profile") ||
+			susfs_starts_with(iter->name, "do_set_app_profile") ||
+			susfs_starts_with(iter->name, "do_get_feature") ||
+			susfs_starts_with(iter->name, "do_set_feature") ||
+			susfs_starts_with(iter->name, "do_get_wrapper_fd") ||
+			susfs_starts_with(iter->name, "do_manage_mark") ||
+			susfs_starts_with(iter->name, "do_get_hook_mode") ||
+			susfs_starts_with(iter->name, "do_get_version_tag") ||
+			susfs_starts_with(iter->name, "do_nuke_ext4_sysfs") ||
+			susfs_starts_with(iter->name, "do_set_init_pgrp") ||
+			susfs_starts_with(iter->name, "do_get_sulog_fd") ||
+			susfs_starts_with(iter->name, "do_disable_escape_to_root") ||
+			susfs_starts_with(iter->name, "do_lookup_symbols") ||
+			susfs_starts_with(iter->name, "do_persistent_allow_list") ||
+			susfs_starts_with(iter->name, "do_setup_ld_preload") ||
+			susfs_starts_with(iter->name, "only_root") ||
+			susfs_starts_with(iter->name, "require_load_policy_perm") ||
+			susfs_starts_with(iter->name, "always_allow") ||
+			susfs_starts_with(iter->name, "allow_list") ||
+			susfs_starts_with(iter->name, "allow_shell") ||
+			susfs_starts_with(iter->name, "block_modules") ||
+			susfs_starts_with(iter->name, "default_root_profile") ||
+			susfs_starts_with(iter->name, "default_non_root_profile") ||
+			susfs_starts_with(iter->name, "allowlist_") ||
+			susfs_starts_with(iter->name, "cached_manager_apk_path") ||
+			susfs_starts_with(iter->name, "manager_pkg") ||
+			susfs_starts_with(iter->name, "crown_manager") ||
+			susfs_starts_with(iter->name, "apk_path_hash_list") ||
+			susfs_starts_with(iter->name, "maybe_manager_apk_dir") ||
+			susfs_starts_with(iter->name, "get_pkg_from_apk_dir_path") ||
+			susfs_starts_with(iter->name, "add_try_umount") ||
+			susfs_starts_with(iter->name, "mount_list") ||
+			susfs_starts_with(iter->name, "g_adb_watch") ||
+			susfs_starts_with(iter->name, "is_exec_adbd") ||
+			susfs_starts_with(iter->name, "is_libadbroot_ok") ||
+			susfs_starts_with(iter->name, "setup_ld_preload") ||
+			susfs_starts_with(iter->name, "sh_user_path") ||
+			susfs_starts_with(iter->name, "ksud_user_path") ||
+			susfs_starts_with(iter->name, "su_sid") ||
+			susfs_starts_with(iter->name, "priv_app_sid") ||
+			susfs_starts_with(iter->name, "disable_spoof") ||
+			susfs_starts_with(iter->name, "cached_su_sid") ||
+			susfs_starts_with(iter->name, "cached_zygote_sid") ||
+			susfs_starts_with(iter->name, "cached_adbd_sid") ||
+			susfs_starts_with(iter->name, "cached_init_sid") ||
+			susfs_starts_with(iter->name, "transive_to_domain") ||
+			susfs_starts_with(iter->name, "is_selinux_setup") ||
+			susfs_starts_with(iter->name, "sepol_") ||
+			susfs_starts_with(iter->name, "orig_sel_write") ||
+			susfs_starts_with(iter->name, "g_sel_context_fops") ||
+			susfs_starts_with(iter->name, "orig_proc_pid_attr_write") ||
+			susfs_starts_with(iter->name, "g_proc_attr_fops") ||
+			susfs_starts_with(iter->name, "orig_status_open") ||
+			susfs_starts_with(iter->name, "g_status_fops") ||
+			susfs_starts_with(iter->name, "fake_status_page") ||
+			susfs_starts_with(iter->name, "tracked_type_names") ||
+			susfs_starts_with(iter->name, "has_trusted_ancestor") ||
+			susfs_starts_with(iter->name, "feature_handlers") ||
+			susfs_starts_with(iter->name, "feature_names") ||
+			susfs_starts_with(iter->name, "forced_values") ||
+			susfs_starts_with(iter->name, "forced_mask") ||
+			susfs_starts_with(iter->name, "forced_pending") ||
+			susfs_starts_with(iter->name, "force_feature") ||
+			susfs_starts_with(iter->name, "read_proxy") ||
+			susfs_starts_with(iter->name, "read_iter_proxy") ||
+			susfs_starts_with(iter->name, "fops_proxy") ||
+			susfs_starts_with(iter->name, "orig_read") ||
+			susfs_starts_with(iter->name, "module_rc_") ||
+			susfs_starts_with(iter->name, "load_module_rc_once") ||
+			susfs_starts_with(iter->name, "stop_init_rc_hook") ||
+			susfs_starts_with(iter->name, "stop_execve_hook") ||
+			susfs_starts_with(iter->name, "volumedown_pressed_count") ||
+			susfs_starts_with(iter->name, "is_init_rc") ||
+			susfs_starts_with(iter->name, "KERNEL_SU_RC") ||
+			susfs_starts_with(iter->name, "boot_completed") ||
+			susfs_starts_with(iter->name, "kallsyms_on_each_symbol_fn") ||
+			susfs_starts_with(iter->name, "find_kernel_symbol_exact") ||
+			susfs_starts_with(iter->name, "lookup_symbol_variant_cb") ||
+			susfs_starts_with(iter->name, "resolve_symbol_variant") ||
+			susfs_starts_with(iter->name, "is_i_uid_not_allowed"))
 		{
 			return 0;
 		}

@@ -115,13 +115,17 @@ void adsp_irq_handler(void *data, unsigned int irq)
 	int data_offset = 0;
 	struct apr_hdr *hdr_head;
 
+	if (!apr_ch || !apr_ch->ch)
+		return;
+
 	//read data from bridge
 	data_len = bridge_read_from_notify(apr_ch->ch,
 					(char *)&apr_ch->data, 256);
 
-	while (data_len > 0) {
+	while (data_len >= (int)sizeof(struct apr_hdr)) {
 		hdr_head = (struct apr_hdr *)&apr_ch->data[data_offset];
-		if (hdr_head->pkt_size == 0 || hdr_head->pkt_size > data_len) {
+		if (hdr_head->pkt_size < sizeof(struct apr_hdr) ||
+		    hdr_head->pkt_size > data_len) {
 			pr_err("%s: pkt size error, data_len = %d, pkt_size = %d.\n",
 						__func__, data_len, hdr_head->pkt_size);
 			break;
@@ -167,24 +171,33 @@ struct apr_svc_ch_dev *apr_tal_open(uint32_t clnt, uint32_t dest, uint32_t dl,
 	}
 
 	if (dest == APR_DEST_ADSP) {
+		unsigned long flags;
+
 		//OPEN mailbox channel
-		
-		pr_debug("%s: bridge_name_open AUDIO\n",__func__);
+		spin_lock_irqsave(&apr_ch->r_lock, flags);
+		apr_ch->func = func;
+		apr_ch->priv = priv;
+		spin_unlock_irqrestore(&apr_ch->r_lock, flags);
+
+		pr_debug("%s: bridge_name_open AUDIO\n", __func__);
 		rc = bridge_name_open("AUDIO", 2, &ch, apr_ch,
 			(void *)adsp_irq_handler);
 		if (rc != 0) {
 			pr_err("adsp bridge open fail\n");
-			kfree(ch);
+			spin_lock_irqsave(&apr_ch->r_lock, flags);
 			apr_ch->ch = NULL;
+			apr_ch->func = NULL;
+			apr_ch->priv = NULL;
+			spin_unlock_irqrestore(&apr_ch->r_lock, flags);
 			return NULL;
 		}
 		mutex_lock(&apr_ch->m_lock);
+		spin_lock_irqsave(&apr_ch->r_lock, flags);
 		apr_ch->ch = ch;
-		apr_ch->func = func;
-		apr_ch->priv = priv;
+		spin_unlock_irqrestore(&apr_ch->r_lock, flags);
 		mutex_unlock(&apr_ch->m_lock);
 
-		pr_debug("%s: AUDIO bridge open success\n",__func__);
+		pr_debug("%s: AUDIO bridge open success\n", __func__);
 
 		return apr_ch;
 	}
@@ -201,14 +214,18 @@ EXPORT_SYMBOL(apr_tal_open);
  */
 int apr_tal_close(struct apr_svc_ch_dev *apr_ch)
 {
+	unsigned long flags;
+
 	if (!apr_ch->ch)
 		return -EINVAL;
 
 	mutex_lock(&apr_ch->m_lock);
 	bridge_release(apr_ch->ch);
+	spin_lock_irqsave(&apr_ch->r_lock, flags);
 	apr_ch->ch = NULL;
 	apr_ch->func = NULL;
 	apr_ch->priv = NULL;
+	spin_unlock_irqrestore(&apr_ch->r_lock, flags);
 	mutex_unlock(&apr_ch->m_lock);
 	return 0;
 }

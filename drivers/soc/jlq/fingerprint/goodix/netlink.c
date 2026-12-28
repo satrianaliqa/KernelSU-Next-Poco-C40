@@ -25,7 +25,7 @@ void sendnlmsg(char *message)
 	int len = NLMSG_SPACE(MAX_MSGSIZE);
 	int slen = 0;
 	int ret = 0;
-	if (!message || !nl_sk || !pid) {
+	if (!message || !nl_sk || pid <= 0) {
 		return;
 	}
 	skb_1 = alloc_skb(len, GFP_KERNEL);
@@ -33,18 +33,21 @@ void sendnlmsg(char *message)
 		pr_err("alloc_skb error\n");
 		return;
 	}
-	slen = strlen(message);
+	slen = strnlen(message, MAX_MSGSIZE - 1);
 	nlh = nlmsg_put(skb_1, 0, 0, 0, MAX_MSGSIZE, 0);
+	if (!nlh) {
+		kfree_skb(skb_1);
+		return;
+	}
 
 	NETLINK_CB(skb_1).portid = 0;
 	NETLINK_CB(skb_1).dst_group = 0;
 
-	message[slen] = '\0';
-	memcpy(NLMSG_DATA(nlh), message, slen + 1);
+	memcpy(NLMSG_DATA(nlh), message, slen);
+	((char *)NLMSG_DATA(nlh))[slen] = '\0';
 
 	ret = netlink_unicast(nl_sk, skb_1, pid, MSG_DONTWAIT);
-	if (!ret) {
-		/*kfree_skb(skb_1); */
+	if (ret < 0) {
 		pr_err("send msg from kernel to usespace failed ret 0x%x\n",
 		       ret);
 	}
@@ -55,14 +58,13 @@ void nl_data_ready(struct sk_buff *__skb)
 {
 	struct sk_buff *skb;
 	struct nlmsghdr *nlh;
-	char str[100];
+
 	skb = skb_get(__skb);
 	if (skb->len >= NLMSG_SPACE(0)) {
 		nlh = nlmsg_hdr(skb);
-		memcpy(str, NLMSG_DATA(nlh), sizeof(str));
 		pid = nlh->nlmsg_pid;
-		kfree_skb(skb);
 	}
+	kfree_skb(skb);
 }
 
 int netlink_init(void)

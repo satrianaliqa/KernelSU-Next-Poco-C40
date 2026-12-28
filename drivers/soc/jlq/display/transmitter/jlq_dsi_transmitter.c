@@ -790,12 +790,12 @@ static void jlq_display_dou_enable(struct dw_mipi_dsi *dsi)
 
 	writel(0x3, dsi->dpu_base + BS_CONTROL);
 	writel(0x1, dsi->dpu_base + CONFIG_VALID);
-	mdelay(20);
+	msleep(20);
 	status = readl(dsi->dpu_base + DOU_STATUS);
 	if (status & BIT(31))
-		dev_err(dsi->dev, "%s: dou is active, status=0x%x\n", __func__, status);
+		dev_dbg(dsi->dev, "%s: dou is active, status=0x%x\n", __func__, status);
 	else
-		dev_err(dsi->dev, "%s: dou is idle, status=0x%x\n", __func__, status);
+		dev_dbg(dsi->dev, "%s: dou is idle, status=0x%x\n", __func__, status);
 }
 
 static void jlq_display_dou_disable(struct dw_mipi_dsi *dsi)
@@ -811,12 +811,12 @@ static void jlq_display_dou_disable(struct dw_mipi_dsi *dsi)
 
 	writel(0x2, dsi->dpu_base + BS_CONTROL);
 	writel(0x1, dsi->dpu_base + CONFIG_VALID);
-	mdelay(20);
+	msleep(20);
 	status = readl(dsi->dpu_base + DOU_STATUS);
 	if (status & BIT(31))
-		dev_err(dsi->dev, "%s: dou is active, status=0x%x\n", __func__, status);
+		dev_dbg(dsi->dev, "%s: dou is active, status=0x%x\n", __func__, status);
 	else
-		dev_err(dsi->dev, "%s: dou is idle, status=0x%x\n", __func__, status);
+		dev_dbg(dsi->dev, "%s: dou is idle, status=0x%x\n", __func__, status);
 }
 
 static void jlq_dsi_transmitter_disable(struct drm_encoder *encoder)
@@ -920,6 +920,7 @@ static void jlq_dsi_transmitter_enable(struct drm_encoder *encoder)
 
        if (dw_mipi_dsi_clk_enable(dsi)) {
                dev_err(dsi->dev, "%s: Failed to enable clk\n", __func__);
+               dw_mipi_dsi_power_off(dsi);
                return;
        }
 
@@ -1175,11 +1176,12 @@ static int dw_mipi_parse_dt(struct dw_mipi_dsi *dsi)
 	}
 
 	dsi->dpu_base = of_iomap(dpu_np, 0);
-	if (IS_ERR(dsi->dpu_base)) {
+	of_node_put(dpu_np);
+	if (!dsi->dpu_base) {
 		dev_err(dsi->dev, "%s:failed to get dpu address\n", __func__);
-		return PTR_ERR(dsi->dpu_base);
+		return -ENOMEM;
 	} else
-		dev_err(dsi->dev, "%s:succeed to get dpu address\n", __func__);
+		dev_dbg(dsi->dev, "%s:succeed to get dpu address\n", __func__);
 
 	dphy_np = of_find_compatible_node(NULL, NULL, "jlq,display_sysctrl");
 	if (!dphy_np) {
@@ -1188,9 +1190,10 @@ static int dw_mipi_parse_dt(struct dw_mipi_dsi *dsi)
 	}
 
 	dsi->dphy_base = of_iomap(dphy_np, 0);
-	if (IS_ERR(dsi->dphy_base)) {
+	of_node_put(dphy_np);
+	if (!dsi->dphy_base) {
 		dev_err(dsi->dev, "%s:failed to get dphy address\n", __func__);
-		return PTR_ERR(dsi->dphy_base);
+		return -ENOMEM;
 	}
 
 	dsi->inited_in_bootloader = false;
@@ -1317,6 +1320,9 @@ static int dw_mipi_dsi_bind(struct device *dev, struct device *master,
 	if (ret)
 		return ret;
 
+	mutex_init(&dsi->encoder_lock);
+	mutex_init(&dsi->mipi_lock);
+
 	ret = dw_mipi_dsi_register(drm, dsi);
 	if (ret) {
 		dev_err(dev, "Failed to register mipi_dsi: %d\n", ret);
@@ -1337,7 +1343,6 @@ static int dw_mipi_dsi_bind(struct device *dev, struct device *master,
 		goto err_mipi_dsi_host;
 	}
 
-	mutex_init(&dsi->mipi_lock);
 	dev_set_drvdata(dev, dsi);
 	return 0;
 

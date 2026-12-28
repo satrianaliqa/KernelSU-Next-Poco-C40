@@ -83,7 +83,8 @@ static int pll_power_set_volt(struct device *dev)
 	for (i = 0; i < count; i++) {
 		sprintf(name, "jlq,%s", names[i]);
 
-		if (of_property_read_u32_array(dev->of_node, name, &val[0], 2)) {
+		ret = of_property_read_u32_array(dev->of_node, name, &val[0], 2);
+		if (ret) {
 			dev_err(dev, "Unable to get %s\n", name);
 			goto fail;
 		}
@@ -100,7 +101,7 @@ static int pll_power_set_volt(struct device *dev)
 	return 0;
 fail:
 	while (i != 0)
-		regulator_disable(data->supplies[i]);
+		regulator_disable(data->supplies[--i]);
 
 	return ret;
 }
@@ -111,7 +112,7 @@ static int pll_power_put_volt(struct device *dev)
 	unsigned int i = data->count;
 
 	while (i != 0)
-		regulator_disable(data->supplies[i]);
+		regulator_disable(data->supplies[--i]);
 
 	return 0;
 }

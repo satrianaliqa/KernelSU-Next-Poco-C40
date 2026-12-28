@@ -128,7 +128,7 @@ static irqreturn_t tsens_isr_thread_fn(int irq, void *private)
 	mutex_lock(&tmdev->irq_lock);
 	status = readl_relaxed(&reg->pvt_temp_mon_intr);
 
-	dev_crit(&tmdev->pdev->dev, "trip intr reg = 0x%x\n", status);
+	dev_dbg(&tmdev->pdev->dev, "trip intr reg = 0x%x\n", status);
 
 	for (i = 0;  i < tmdev->num_sensors; i++) {
 		if (!tmdev->sensor[i].tzd)
@@ -304,8 +304,8 @@ static int tsens_probe(struct platform_device *pdev)
 
 	tmdev->tsens_overheat_irq = platform_get_irq_byname(pdev, "overheat");
 	if (tmdev->tsens_overheat_irq > 0) {
-		ret = devm_request_threaded_irq(dev, tmdev->tsens_overheat_irq,
-			tsens_overheat_fn, NULL, IRQF_ONESHOT,
+		ret = devm_request_irq(dev, tmdev->tsens_overheat_irq,
+			tsens_overheat_fn, 0,
 			"overheat_interrupt", tmdev);
 		if (!ret)
 			enable_irq_wake(tmdev->tsens_overheat_irq);

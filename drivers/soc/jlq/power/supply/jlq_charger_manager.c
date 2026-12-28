@@ -1112,7 +1112,8 @@ static void jcm_input_volt_adjust_work(struct work_struct *work)
 	charger->input_volt_rt = JCM_VBUS_NORMAL_VOLT;
 	pm_stay_awake(cm->dev);
 	if (charger->chg_type != POWER_SUPPLY_TYPE_USB_HVDCP) {
-		regulator_set_voltage(charger->regulator_input, 100000, 100000);  //relase D+D-
+		if (charger->regulator_input)
+			regulator_set_voltage(charger->regulator_input, 100000, 100000);  //relase D+D-
 		goto errout;
 	}
 	dev_dbg(cm->dev, "Set VBus voltage :%d uV.\n", charger->input_volt_target);
@@ -1152,7 +1153,7 @@ static void jcm_input_volt_adjust_work(struct work_struct *work)
 		/* If set VBus voltage failed, relase D+D-
 		* Set Vbus power ability as DCP.
 		*/
-		jcm_set_chg_type(charger, POWER_SUPPLY_USB_TYPE_DCP);
+		jcm_set_chg_type(charger, POWER_SUPPLY_TYPE_USB_DCP);
 		dev_dbg(cm->dev, "Set VBus voltage failed input_vol t:%d[t:%d]uV.\n",
 			input_volt, charger->input_volt_target);
 		regulator_set_voltage(charger->regulator_input, JCM_VBUS_NORMAL_VOLT, JCM_VBUS_NORMAL_VOLT);  //relase D+D-
@@ -1797,7 +1798,7 @@ static void jcm_monitor_task(struct work_struct *work)
 		schedule_delayed_work(dwork,
 				msecs_to_jiffies(cm->charger->polling_interval_ms));
 	}
-	if (!jcm_is_charging(cm) & cm->pm_states_awake) {
+	if (!jcm_is_charging(cm) && cm->pm_states_awake) {
 		pm_relax(cm->dev);
 		cm->pm_states_awake = false;
 	}
@@ -1815,6 +1816,7 @@ static int jcm_get_cali(struct jlq_charger_manager *cm)
 
 	ret = power_supply_get_property(fuel_gauge,
 		POWER_SUPPLY_PROP_CALIBRATE, &val);
+	power_supply_put(fuel_gauge);
 	return ret;
 }
 
@@ -2260,7 +2262,7 @@ int jcm_allot_chips_set_current(struct jlq_charger_manager *cm, int total_curren
 
 	for (i = 0; i < charger->num_chips; i++) {
 		chip = &charger->chips[i];
-		if (chip->current_percent || arg_num == charger->num_chips) {
+		if (chip->current_percent > 0 && arg_num != charger->num_chips) {
 			chip->set_uA = current_max * 100 / chip->current_percent;
 			if (chip->set_uA > chip->max_uA)
 				chip->set_uA = chip->max_uA;

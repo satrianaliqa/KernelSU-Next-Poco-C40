@@ -278,8 +278,10 @@ static ssize_t nanohub_download_app(struct device *dev,
 		ret2 = kstrtoul(buffer, 16, &version);
 
 		if (ret1 == 0 && ret2 == 0) {
-			if (request_wakeup(data))
+			if (request_wakeup(data)) {
+				release_firmware(fw_entry);
 				return -ERESTARTSYS;
+			}
 			if (nanohub_comms_tx_rx_retrans
 			    (data, CMD_COMMS_GET_APP_VERSIONS,
 			     (uint8_t *)&id, sizeof(id),
@@ -391,8 +393,9 @@ int request_wakeup_ex(struct nanohub_data *data, long timeout_ms,
 	int ret;
 	ktime_t ktime_delta;
 	ktime_t wakeup_ktime;
+	unsigned long flags;
 
-	spin_lock_irqsave(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_lock_irqsave(&data->wakeup_wait.lock, flags);
 	mcu_wakeup_gpio_get_locked(data, priority_lock);
 	timeout = (timeout_ms != MAX_SCHEDULE_TIMEOUT) ?
 		   msecs_to_jiffies(timeout_ms) :
@@ -405,7 +408,7 @@ int request_wakeup_ex(struct nanohub_data *data, long timeout_ms,
 			data->wakeup_wait,
 			((priority_lock || nanohub_irq1_fired(data)) &&
 			 mcu_wakeup_try_lock(data, key)),
-			 timeout, data->wakeup_flags);
+			 timeout, flags);
 	if (timeout <= 0) {
 		pr_info("nanohub: %s: dbg cnt:%d MBOX INTR:0x%x REG[0x%x 0x%x 0x%x] TO[%d] PRI[%d] WKCNT[%d %d]\n",
 			__func__, atomic_read(&data->notify_cnt),
@@ -427,7 +430,7 @@ int request_wakeup_ex(struct nanohub_data *data, long timeout_ms,
 				&& data->wakeup_err_cnt > WAKEUP_ERR_CNT) {
 				mcu_wakeup_gpio_put_locked(data, priority_lock);
 				spin_unlock_irqrestore(&data->wakeup_wait.lock,
-						       data->wakeup_flags);
+						       flags);
 				dev_info(sensor_dev,
 					"wakeup: hard reset due to consistent error\n");
 				ret = nanohub_hw_reset(data);
@@ -447,7 +450,7 @@ int request_wakeup_ex(struct nanohub_data *data, long timeout_ms,
 		data->wakeup_err_cnt = 0;
 		timeout = 0;
 	}
-	spin_unlock_irqrestore(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_unlock_irqrestore(&data->wakeup_wait.lock, flags);
 
 	return timeout;
 }
@@ -456,11 +459,12 @@ void release_wakeup_ex(struct nanohub_data *data, int key, int lock_mode)
 {
 	bool done;
 	bool priority_lock = lock_mode > LOCK_MODE_NORMAL;
+	unsigned long flags;
 
-	spin_lock_irqsave(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_lock_irqsave(&data->wakeup_wait.lock, flags);
 	done = mcu_wakeup_gpio_put_locked(data, priority_lock);
 	mcu_wakeup_unlock(data, key);
-	spin_unlock_irqrestore(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_unlock_irqrestore(&data->wakeup_wait.lock, flags);
 
 	if (!done)
 		wake_up_interruptible_sync(&data->wakeup_wait);
@@ -647,18 +651,19 @@ static ssize_t nanohub_download_fw(struct device *dev,
 int nanohub_wait_for_interrupt(struct nanohub_data *data)
 {
 	int ret = -EFAULT;
+	unsigned long flags;
 
 	/* release the wakeup line, and wait for nanohub to send
 	 * us an interrupt indicating the transaction completed.
 	 */
-	spin_lock_irqsave(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_lock_irqsave(&data->wakeup_wait.lock, flags);
 	if (mcu_wakeup_gpio_is_locked(data)) {
 		mcu_wakeup_gpio_set_value(data, 1);
 		ret = wait_event_interruptible_locked(data->wakeup_wait,
 						      nanohub_irq1_fired(data));
 		mcu_wakeup_gpio_set_value(data, 0);
 	}
-	spin_unlock_irqrestore(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_unlock_irqrestore(&data->wakeup_wait.lock, flags);
 
 	return ret;
 }
@@ -666,15 +671,16 @@ int nanohub_wait_for_interrupt(struct nanohub_data *data)
 int nanohub_wakeup_eom(struct nanohub_data *data, bool repeat)
 {
 	int ret = -EFAULT;
+	unsigned long flags;
 
-	spin_lock_irqsave(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_lock_irqsave(&data->wakeup_wait.lock, flags);
 	if (mcu_wakeup_gpio_is_locked(data)) {
 		mcu_wakeup_gpio_set_value(data, 1);
 		if (repeat)
 			mcu_wakeup_gpio_set_value(data, 0);
 		ret = 0;
 	}
-	spin_unlock_irqrestore(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_unlock_irqrestore(&data->wakeup_wait.lock, flags);
 
 	return ret;
 }
@@ -757,6 +763,7 @@ static int nanohub_open(struct inode *inode, struct file *file)
 	dev = class_find_device(sensor_class, NULL, &devt, nanohub_match_devt);
 	if (dev) {
 		file->private_data = dev_get_drvdata(dev);
+		put_device(dev);
 		nonseekable_open(inode, file);
 		return 0;
 	}
@@ -938,8 +945,10 @@ static int nanohub_kthread(void *arg)
 		switch (nanohub_get_state(data)) {
 		case ST_IDLE:
 			wait_event_interruptible(data->kthread_wait,
-						 atomic_read(&data->kthread_run)
-						 );
+						 atomic_read(&data->kthread_run) ||
+						 kthread_should_stop());
+			if (kthread_should_stop())
+				break;
 			nanohub_set_state(data, ST_RUNNING);
 			break;
 		case ST_ERROR:
@@ -1099,21 +1108,23 @@ static void nanohub_notify(void *priv, unsigned int flags)
 {
 
 	struct nanohub_data *data = (struct nanohub_data *)priv;
+	unsigned long irq_flags;
 
-	spin_lock_irqsave(&data->notify_wait.lock, data->notify_flags);
+	spin_lock_irqsave(&data->notify_wait.lock, irq_flags);
 	atomic_inc(&data->notify_cnt);
-	spin_unlock_irqrestore(&data->notify_wait.lock, data->notify_flags);
+	spin_unlock_irqrestore(&data->notify_wait.lock, irq_flags);
 	wake_up_interruptible_sync(&data->notify_wait);
 }
 
 static irqreturn_t nanohub_irq_wakeup(int irq, void *dev_id)
 {
 	struct nanohub_data *data = (struct nanohub_data *)dev_id;
+	unsigned long flags;
 	bool locked;
 
-	spin_lock_irqsave(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_lock_irqsave(&data->wakeup_wait.lock, flags);
 	locked = mcu_wakeup_gpio_is_locked(data);
-	spin_unlock_irqrestore(&data->wakeup_wait.lock, data->wakeup_flags);
+	spin_unlock_irqrestore(&data->wakeup_wait.lock, flags);
 	if (!locked)
 		nanohub_notify_thread(data);
 	else
@@ -1135,8 +1146,10 @@ static int nanohub_request_irqs(struct nanohub_data *data)
 
 	ret = bridge_name_open("SENSORHUB", 1, &data->ch, data,
 				nanohub_notify);
-	if (ret)
+	if (ret) {
 		pr_err("nanohub: SENSORHUB open bridge failed; err=%d\n", ret);
+		return ret;
+	}
 
 	ret = request_irq(data->apwakeup, nanohub_irq_wakeup,
 					  0, "nanohub-apwakeup", data);
@@ -1213,7 +1226,11 @@ static int nanohub_probe(struct platform_device *pdev)
 	data->load_addr =
 		(readl(data->pdata->top_mbox_base + MBOX_GEN_REG6) << 16) |
 		readl(data->pdata->top_mbox_base + MBOX_GEN_REG7);
-	data->dst_addr = ioremap_nocache(data->load_addr, SSHUB_SIZE);
+	data->dst_addr = devm_ioremap_nocache(&pdev->dev, data->load_addr, SSHUB_SIZE);
+	if (!data->dst_addr) {
+		ret = -ENOMEM;
+		goto err3;
+	}
 	is_fw_load = false;
 	data->seq = 1;
 	data->wakeup_err_cnt = -1;
@@ -1269,7 +1286,6 @@ err4:
 err3:
 	vfree(buf);
 err2:
-	kfree(pdata);
 err1:
 	kfree(data);
 
@@ -1286,7 +1302,6 @@ int nanohub_remove(struct platform_device *pdev)
 	class_destroy(sensor_class);
 	vfree(data->vbuf);
 	bridge_release(data->ch);
-	kfree(data->pdata);
 	kfree(data);
 
 	return 0;
@@ -1295,9 +1310,12 @@ int nanohub_remove(struct platform_device *pdev)
 static int nanohub_suspend(struct device *dev)
 {
 	struct nanohub_data *data = dev_get_drvdata(dev);
+	int ret;
 
 	pr_debug("%s!\n", __func__);
-	nanohub_wakeup_lock(data, LOCK_MODE_SUSPEND_RESUME);
+	ret = nanohub_wakeup_lock(data, LOCK_MODE_SUSPEND_RESUME);
+	if (ret)
+		return ret;
 	return 0;
 }
 

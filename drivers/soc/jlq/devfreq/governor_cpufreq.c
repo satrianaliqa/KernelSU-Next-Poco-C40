@@ -165,8 +165,8 @@ static void add_policy(struct cpufreq_policy *policy)
 		first_cpu = cpumask_first(policy->related_cpus);
 		new_state->first_cpu = first_cpu;
 		new_state->freq = policy->cur * 1000;
-		new_state->min_freq = policy->cpuinfo.min_freq;
-		new_state->max_freq = policy->cpuinfo.max_freq;
+		new_state->min_freq = policy->cpuinfo.min_freq * 1000;
+		new_state->max_freq = policy->cpuinfo.max_freq * 1000;
 		new_state->on = true;
 
 		for_each_cpu(cpu, policy->related_cpus) {
@@ -189,9 +189,13 @@ static int cpufreq_trans_notifier(struct notifier_block *nb,
 	s = state[freq->policy->cpu];
 	if (!s)
 		goto out;
-	if (s->freq != freq->new) {
-		s->freq = freq->new * 1000;
-		update_all_devfreqs();
+	{
+		unsigned int new_hz = freq->new * 1000;
+
+		if (s->freq != new_hz) {
+			s->freq = new_hz;
+			update_all_devfreqs();
+		}
 	}
 
 out:
@@ -216,6 +220,7 @@ static int devfreq_cpufreq_hotplug_coming_up(unsigned int cpu)
 	add_policy(policy);
 	update_all_devfreqs();
 	mutex_unlock(&state_lock);
+	cpufreq_cpu_put(policy);
 	return 0;
 }
 
@@ -229,11 +234,14 @@ static int devfreq_cpufreq_hotplug_going_down(unsigned int cpu)
 		return 0;
 	}
 
+	mutex_lock(&state_lock);
 	if (state[policy->cpu])
 		state[policy->cpu]->on = false;
 
-	if (state[cpu]->in_suspend == false)
+	if (state[cpu] && !state[cpu]->in_suspend)
 		update_all_devfreqs();
+	mutex_unlock(&state_lock);
+	cpufreq_cpu_put(policy);
 	return 0;
 }
 
@@ -360,9 +368,9 @@ static unsigned int interpolate_freq(struct devfreq *df, unsigned int cpu)
 	unsigned int cpu_freq = state[cpu]->freq;
 	unsigned int dev_min, dev_max, cpu_percent;
 
-	if (freq_table) {
-		dev_min = freq_table[0];
-		dev_max = freq_table[df->profile->max_state - 1];
+	if (freq_table && df->profile->max_state > 0) {
+		dev_min = min(freq_table[0], freq_table[df->profile->max_state - 1]);
+		dev_max = max(freq_table[0], freq_table[df->profile->max_state - 1]);
 	} else {
 		if (df->max_freq <= df->min_freq)
 			return 0;
@@ -370,7 +378,10 @@ static unsigned int interpolate_freq(struct devfreq *df, unsigned int cpu)
 		dev_max = df->max_freq;
 	}
 
-	cpu_percent = ((cpu_freq - cpu_min) * 100) / (cpu_max - cpu_min);
+	if (cpu_max <= cpu_min)
+		return dev_min;
+	cpu_freq = clamp(cpu_freq, cpu_min, cpu_max);
+	cpu_percent = mult_frac(100, cpu_freq - cpu_min, cpu_max - cpu_min);
 	return dev_min + mult_frac(dev_max - dev_min, cpu_percent, 100);
 }
 
@@ -712,10 +723,14 @@ static int devfreq_cpufreq_probe(struct platform_device *pdev)
 	int ret;
 	struct device_node *of_par, *of_child;
 
-	if (cpufreq_cpu_get(0) == NULL) {
+	struct cpufreq_policy *policy;
+
+	policy = cpufreq_cpu_get(0);
+	if (!policy) {
 		pr_info("cpufreq not ready, defer probe\n");
 		return -EPROBE_DEFER;
 	}
+	cpufreq_cpu_put(policy);
 
 	of_par = of_find_node_by_name(NULL, "devfreq-cpufreq");
 	if (of_par) {

@@ -10,7 +10,8 @@
 #include <linux/uaccess.h>
 #include <linux/compat.h>
 #ifdef CONFIG_KSU_SUSFS
-#include <linux/susfs_def.h>
+#include <linux/susfs.h>
+#include "mount.h"
 #endif // #ifdef CONFIG_KSU_SUSFS
 #include "internal.h"
 
@@ -135,7 +136,8 @@ int vfs_statfs(const struct path *path, struct kstatfs *buf)
 	int error;
 
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	if (susfs_is_current_app_uid()) {
+	if (static_branch_unlikely(&susfs_has_sus_kstat) &&
+	    susfs_is_current_app_uid()) {
 		struct inode *inode = d_backing_inode(path->dentry);
 		bool is_fuse = false;
 		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
@@ -146,7 +148,8 @@ int vfs_statfs(const struct path *path, struct kstatfs *buf)
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (likely(susfs_is_current_proc_umounted())) {
+	if (likely(susfs_is_current_proc_umounted()) &&
+	    unlikely(real_mount(path->mnt)->mnt_id >= DEFAULT_KSU_MNT_ID)) {
 		struct vfsmount *no_sus_vfsmnt = NULL;
 		no_sus_vfsmnt = susfs_get_non_sus_vfsmnt_from_vfsmnt(path->mnt);
 		if (!no_sus_vfsmnt) {

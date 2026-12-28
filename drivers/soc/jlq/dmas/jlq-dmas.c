@@ -77,6 +77,8 @@ static bool channel_is_rx_channel(int number)
 	struct channel_desc *desc;
 
 	desc = channel_to_desc(number);
+	if (!desc)
+		return false;
 
 	if (desc->index >= DMAS_RX_CHANNEL_BEGIN)
 		return true;
@@ -208,9 +210,10 @@ static int dmaschip_add(struct dmas_chip *chip)
 		dev_warn(chip->dev,
 				"failed to get bus clock. Use default %ld\n",
 				freq);
-	} else
+	} else {
 		freq = clk_get_rate(clk);
-	devm_clk_put(chip->dev, clk);
+		devm_clk_put(chip->dev, clk);
+	}
 
 	/* Timeout unit is 1us. */
 	val = ((freq / 1000000) * DMAS_TIMEOUT_UNIT);

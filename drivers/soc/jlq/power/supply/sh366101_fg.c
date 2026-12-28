@@ -607,7 +607,7 @@ static irqreturn_t fg_irq_handler(int irq, void *dev_id)
 		return IRQ_HANDLED;
 	fg_status_changed(sm);
 
-	return 0;
+	return IRQ_HANDLED;
 }
 
 #ifdef FG_INFO_DEBUG
@@ -1238,20 +1238,19 @@ static s32 fg_get_batt_health(struct sh_fg_chip *sm)
 		return POWER_SUPPLY_HEALTH_UNKNOWN;
 	else if (sm->batt_temp >= 600)
 		return POWER_SUPPLY_HEALTH_OVERHEAT;
-	else if (sm->batt_temp >= 580 && sm->batt_ot < 600)
+	else if (sm->batt_temp >= 580 && sm->batt_temp < 600)
 		return POWER_SUPPLY_HEALTH_HOT;
-	else if (sm->batt_temp >= 450 && sm->batt_ot < 580)
+	else if (sm->batt_temp >= 450 && sm->batt_temp < 580)
 		return POWER_SUPPLY_HEALTH_WARM;
-	else if (sm->batt_temp >= 150 && sm->batt_ot < 450)
+	else if (sm->batt_temp >= 150 && sm->batt_temp < 450)
 		return POWER_SUPPLY_HEALTH_GOOD;
-	else if (sm->batt_temp >= 0 && sm->batt_ot < 150)
+	else if (sm->batt_temp >= 0 && sm->batt_temp < 150)
 		return POWER_SUPPLY_HEALTH_COOL;
 	else
 		return POWER_SUPPLY_HEALTH_COLD;
 }
 
 static enum power_supply_property fg_props[] = {
-	POWER_SUPPLY_PROP_TYPE,
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_VOLTAGE_OCV,
@@ -2098,6 +2097,10 @@ static s32 fg_refresh_status(struct sh_fg_chip *sm)
 	}
 
 	if (sm->batt_present) {
+		static unsigned int slow_poll_cnt;
+		bool read_slow = sm->force_updata || sm->batt_fcc <= 0 ||
+				 !(slow_poll_cnt % 6);
+		slow_poll_cnt++;
 #ifdef FG_INFO_DEBUG
 		ret = fg_read_gaugeinfo_block(sm, 0);
 		CHECK_RETURN(ret)
@@ -2110,14 +2113,20 @@ static s32 fg_refresh_status(struct sh_fg_chip *sm)
 		CHECK_RETURN(ret)
 		ret = fg_read_current(sm);
 		CHECK_RETURN(ret)
-		ret = fg_get_cycle(sm);
-		CHECK_RETURN(ret)
+		if (read_slow) {
+			ret = fg_get_cycle(sm);
+			CHECK_RETURN(ret)
+		}
 		ret = fg_read_rmc(sm);
 		CHECK_RETURN(ret)
-		ret = fg_read_fcc(sm);
-		CHECK_RETURN(ret)
-		ret = fg_read_designcap(sm);
-		CHECK_RETURN(ret)
+		if (read_slow) {
+			ret = fg_read_fcc(sm);
+			CHECK_RETURN(ret)
+		}
+		if (sm->batt_designcap <= 0) {
+			ret = fg_read_designcap(sm);
+			CHECK_RETURN(ret)
+		}
 		if (sm->en_temp_in) {
 			ret = fg_read_temperature(sm, TEMPERATURE_IN);
 			CHECK_RETURN(ret)
@@ -2148,7 +2157,7 @@ static s32 fg_refresh_status(struct sh_fg_chip *sm)
 		}
 #endif
 		if (sm->force_updata)
-			pr_info("sh fg force updata!\n");
+			pr_debug("sh fg force updata!\n");
 
 		if ((last_soc != sm->batt_soc)
 			|| (last_batt_inserted != sm->batt_present)
@@ -3170,6 +3179,7 @@ bool hal_fg_init(struct i2c_client *client)
 		ret = gpio_direction_input(sm->gpio_int);
 		if (ret < 0) {
 			dev_err(sm->dev, "error set gpio input\n");
+			mutex_unlock(&sm->data_lock);
 			return false;
 		}
 
@@ -3181,6 +3191,7 @@ bool hal_fg_init(struct i2c_client *client)
 			if (ret < 0) {
 				pr_err("request irq for irq=%d failed, ret = %d\n",
 						sm->irq, ret);
+				mutex_unlock(&sm->data_lock);
 				return false;
 			}
 		}
@@ -3189,8 +3200,10 @@ bool hal_fg_init(struct i2c_client *client)
 	}
 
 	ret = fg_init(client);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&sm->data_lock);
 		return false;
+	}
 
 	mutex_unlock(&sm->data_lock);
 	pr_info("hal fg init OK\n");
@@ -3490,10 +3503,10 @@ static int sh_fg_resume(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct sh_fg_chip *sm = i2c_get_clientdata(client);
 
-	pr_info("in!\n");
+	pr_debug("in!\n");
 	sm->is_suspend = false;
 	schedule_delayed_work(&sm->monitor_work, msecs_to_jiffies(100));
-	pr_info("exit!\n");
+	pr_debug("exit!\n");
 	return 0;
 }
 
@@ -3502,10 +3515,10 @@ static int sh_fg_suspend(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct sh_fg_chip *sm = i2c_get_clientdata(client);
 
-	pr_info("in!\n");
+	pr_debug("in!\n");
 	sm->is_suspend = true;
 	cancel_delayed_work_sync(&sm->monitor_work);
-	pr_info("exit!\n");
+	pr_debug("exit!\n");
 	return 0;
 }
 

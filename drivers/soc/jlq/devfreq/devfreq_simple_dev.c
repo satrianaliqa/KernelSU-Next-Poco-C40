@@ -143,8 +143,6 @@ static void devfreq_log_init(void)
 		dfinfo->dir = NULL;
 		return;
 	}
-
-	devfreq_log_start(true);
 }
 
 static void find_freq(struct devfreq_dev_profile *p, unsigned long *freq,
@@ -215,9 +213,9 @@ static int dev_target(struct device *dev, unsigned long *freq, u32 flags)
 	if (ret)
 		dev_err(dev, "devfreq: cannot target frequency for %lu\n", *freq);
 out:
-	if (old_opp)
+	if (!IS_ERR_OR_NULL(old_opp))
 		dev_pm_opp_put(old_opp);
-	if (new_opp)
+	if (!IS_ERR_OR_NULL(new_opp))
 		dev_pm_opp_put(new_opp);
 
 	return ret;
@@ -246,6 +244,9 @@ static int devfreq_set_opp(struct dev_pm_set_opp_data *data)
 	struct clk *clk = data->clk;
 	unsigned int i;
 	int ret = 0;
+
+	if (new_freq == old_freq)
+		return 0;
 
 	if (new_freq >= old_freq) {
 		for (i = 0; i < regulator_count; i++) {

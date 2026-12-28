@@ -287,7 +287,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 		if (mmc_cqe_dcmd_busy(mq)) {
 			mq->cqe_busy |= MMC_CQE_DCMD_BUSY;
 			spin_unlock_irq(&mq->lock);
-			pr_info("%s: %s: %d: return\n",
+			pr_debug("%s: %s: %d: return\n",
 				mmc_hostname(card->host), __func__,
 				__LINE__);
 			return BLK_STS_RESOURCE;
@@ -300,7 +300,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
 		 */
 		if (host->hsq_enabled && mq->in_flight[issue_type] > 2) {
 			spin_unlock_irq(&mq->lock);
-			pr_info("%s: %s: %d: return\n",
+			pr_debug("%s: %s: %d: return\n",
 				mmc_hostname(card->host), __func__,
 				__LINE__);
 			return BLK_STS_RESOURCE;

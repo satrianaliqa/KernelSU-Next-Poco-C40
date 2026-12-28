@@ -151,9 +151,7 @@ static struct irq_chip top_mailbox_irq_chip = {
 static void top_mailbox_irq_handler(struct irq_desc *desc)
 {
 	struct irq_chip *chip = irq_desc_get_chip(desc);
-	struct irq_data *mbox_irq_data = irq_desc_get_irq_data(desc);
-	struct top_mailbox_chip_data *data =
-		(struct top_mailbox_chip_data *)mbox_irq_data->chip_data;
+	struct top_mailbox_chip_data *data = irq_desc_get_handler_data(desc);
 	unsigned long status;
 	int bit;
 	int i;
@@ -164,14 +162,18 @@ static void top_mailbox_irq_handler(struct irq_desc *desc)
 	for (i = 0; i < AP_INTR_STA_NUM; i++) {
 		status = readl(data->irq_rbase + IRQ_STA);
 		for_each_set_bit(bit, &status, AP_INTR_SRC_BITS) {
+			int retries = 100;
+
 			/* Clear interrupt. */
 			writel(1 << bit, data->irq_rbase + IRQ_STA);
 
-			/* Check interrupt status. */
-			while (readl(data->irq_rbase + IRQ_STA)
-				& (1 << bit)) {
+			/* Check interrupt status with bounded retry to prevent hard lockup. */
+			while ((readl(data->irq_rbase + IRQ_STA) & (1 << bit)) &&
+			       --retries > 0) {
 				writel(1 << bit, data->irq_rbase + IRQ_STA);
 			}
+			if (!retries)
+				pr_err_ratelimited("mailbox irq: bit %d stuck pending\n", bit);
 
 			irq_lxy = irq_find_mapping(data->domain,
 						bit + i * AP_INTR_SRC_BITS);
@@ -203,18 +205,22 @@ static int jlq_mailbox_probe(struct platform_device *pdev)
 {
 	struct top_mailbox_chip_data *data;
 	struct resource *resource;
-	struct irq_desc *desc;
 	struct device_node *node = pdev->dev.of_node;
 	int parent_irq;
 	int irq;
 
-	data = kzalloc(sizeof(struct top_mailbox_chip_data), GFP_ATOMIC);
+	data = kzalloc(sizeof(struct top_mailbox_chip_data), GFP_KERNEL);
+	if (!data)
+		return -ENOMEM;
 
 	resource = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	data->irq_rbase = devm_ioremap_resource(&pdev->dev, resource);
-	if (!data->irq_rbase) {
-		pr_err("%s: get irq reg base addr failed!\n", __func__);
-		goto err;
+	if (IS_ERR(data->irq_rbase)) {
+		int err = PTR_ERR(data->irq_rbase);
+
+		pr_err("%s: get irq reg base addr failed: %d\n", __func__, err);
+		kfree(data);
+		return err;
 	}
 
 	writel(1, data->irq_rbase + IRQ_EN);
@@ -235,9 +241,7 @@ static int jlq_mailbox_probe(struct platform_device *pdev)
 
 	parent_irq = irq_of_parse_and_map(node, 0);
 	data->parent_irq = parent_irq;
-	irq_set_chained_handler(parent_irq, top_mailbox_irq_handler);
-	desc = irq_to_desc(parent_irq);
-	desc->irq_data.chip_data = data;
+	irq_set_chained_handler_and_data(parent_irq, top_mailbox_irq_handler, data);
 
 	if (irq_set_irq_wake(parent_irq, 1))
 		pr_err("set irq %d wake up error\n", parent_irq);

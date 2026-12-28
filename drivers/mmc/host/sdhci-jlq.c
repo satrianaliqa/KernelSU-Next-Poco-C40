@@ -1237,18 +1237,11 @@ static void sdhci_jlq_set_clock(struct sdhci_host *host, unsigned int clock)
 
 	jlq_host->clk_rate = clk_get_rate(jlq_host->clktx);
 
-	if (sup_clk > 400000)
-		pr_info("%s: Setting clock at rate %u (actual rate %lu) at timing %d\n",
-			 mmc_hostname(host->mmc),
-			 sup_clk,
-			 jlq_host->clk_rate,
-			 curr_ios.timing);
-	else
-		pr_debug("%s: Setting clock at rate %u (actual rate %lu) at timing %d\n",
-			 mmc_hostname(host->mmc),
-			 sup_clk,
-			 jlq_host->clk_rate,
-			 curr_ios.timing);
+	pr_debug("%s: Setting clock at rate %u (actual rate %lu) at timing %d\n",
+		 mmc_hostname(host->mmc),
+		 sup_clk,
+		 jlq_host->clk_rate,
+		 curr_ios.timing);
 
 	sdhci_jlq_cmd_conflict_check(host);
 
@@ -2111,7 +2104,7 @@ static int sdhci_jlq_runtime_suspend(struct device *dev)
 		opp = dev_pm_opp_find_freq_ceil(dev, &freq);
 		if (IS_ERR(opp)) {
 			ret = PTR_ERR(opp);
-			pr_err("%s: dev_pm_opp_find_freq_ceil err %d\n",
+			pr_err("%s: %s: dev_pm_opp_find_freq_ceil err %d\n",
 				mmc_hostname(host->mmc), __func__, ret);
 			return ret;
 		}
@@ -2160,7 +2153,7 @@ static int sdhci_jlq_runtime_resume(struct device *dev)
 		opp = dev_pm_opp_find_freq_ceil(dev, &freq);
 		if (IS_ERR(opp)) {
 			ret = PTR_ERR(opp);
-			pr_err("%s: dev_pm_opp_find_freq_ceil err %d\n",
+			pr_err("%s: %s: dev_pm_opp_find_freq_ceil err %d\n",
 				mmc_hostname(host->mmc), __func__, ret);
 			return ret;
 		}

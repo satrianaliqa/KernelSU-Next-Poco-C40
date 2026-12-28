@@ -105,6 +105,7 @@ void uninit_lct_tp_palm(void)
 		TP_LOGW("remove /proc/%s\n", TP_PALM_NAME);
 	}
 	kfree(lct_tp_p);
+	lct_tp_p = NULL;
 	return;
 }
 EXPORT_SYMBOL(uninit_lct_tp_palm);
@@ -145,7 +146,7 @@ static ssize_t lct_proc_tp_palm_read(struct file *file, char __user *buf, size_t
 	if (IS_ERR_OR_NULL(page))
 		return -ENOMEM;
 
-	cnt = snprintf(page, PAGE_SIZE, "%s", (lct_tp_p->enable_tp_palm_flag ? "1\n" : "0\n"));
+	cnt = snprintf(page, 128, "%s", (lct_tp_p->enable_tp_palm_flag ? "1\n" : "0\n"));
 
 	cnt = simple_read_from_buffer(buf, size, ppos, page, cnt);
 	if (*ppos != cnt)
@@ -166,11 +167,16 @@ static ssize_t lct_proc_tp_palm_write(struct file *file, const char __user *buf,
 	page = kzalloc(128, GFP_KERNEL);
 	if (IS_ERR_OR_NULL(page))
 		return -ENOMEM;
-	cnt = simple_write_to_buffer(page, 128, ppos, buf, size);
-	if (cnt <= 0)
+	cnt = simple_write_to_buffer(page, 127, ppos, buf, size);
+	if (cnt <= 0) {
+		kfree(page);
 		return -EINVAL;
-	if (sscanf(page, "%u", &input) != 1)
+	}
+	page[cnt] = '\0';
+	if (sscanf(page, "%u", &input) != 1) {
+		kfree(page);
 		return -EINVAL;
+	}
 
 	if (input > 0) {
 		if (lct_tp_p->enable_tp_palm_flag)

@@ -84,6 +84,8 @@ static struct nanohub_packet_pad *packet_alloc(int flags)
 	    sizeof(struct nanohub_packet_crc);
 	uint8_t *packet = kmalloc(len, flags);
 
+	if (!packet)
+		return NULL;
 	memset(packet, 0xFF, len);
 	return (struct nanohub_packet_pad *)packet;
 }
@@ -134,13 +136,14 @@ static int read_ack(struct nanohub_data *data, struct nanohub_packet *response,
 	const int max_size = sizeof(struct nanohub_packet) + MAX_UINT8 +
 	    sizeof(struct nanohub_packet_crc);
 	unsigned long end = msecs_to_jiffies(READ_ACK_TIMEOUT_MS);
+	unsigned long flags;
 
-	spin_lock_irqsave(&data->notify_wait.lock, data->notify_flags);
+	spin_lock_irqsave(&data->notify_wait.lock, flags);
 	end = wait_event_interruptible_timeout_locked(
 			data->notify_wait,
 			 nanohub_notify_fired(data),
-			 end, data->notify_flags);
-	spin_unlock_irqrestore(&data->notify_wait.lock, data->notify_flags);
+			 end, flags);
+	spin_unlock_irqrestore(&data->notify_wait.lock, flags);
 	if (end <= 0) {
 		ret = ERROR_NACK;
 		pr_info("nanohub: cnt:%d %s: timeout\n",
@@ -197,18 +200,19 @@ static int read_msg(struct nanohub_data *data, struct nanohub_packet *response,
 	if (ret > 0) {
 		msg_resp = (struct nanohub_packet *)((uint8_t *)response +
 			    NANOHUB_PACKET_SIZE(response->len));
-		memcpy(response, (uint8_t *)msg_resp, ret);
+		memmove(response, (uint8_t *)msg_resp, ret);
 	} else {
-		spin_lock_irqsave(&data->notify_wait.lock, data->notify_flags);
+		unsigned long flags;
+
+		spin_lock_irqsave(&data->notify_wait.lock, flags);
 		end = wait_event_interruptible_timeout_locked(
 				data->notify_wait,
 				 nanohub_notify_fired(data),
-				 end, data->notify_flags);
+				 end, flags);
 		if (end <= 0)
 			pr_info("nanohub: cnt:%d %s: empty packet\n",
 				atomic_read(&data->notify_cnt), __func__);
-		spin_unlock_irqrestore(&data->notify_wait.lock,
-				       data->notify_flags);
+		spin_unlock_irqrestore(&data->notify_wait.lock, flags);
 		ret = bridge_read(data->ch, (uint8_t *)response, max_size);
 	}
 	if (ret == 0) {

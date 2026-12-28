@@ -70,7 +70,7 @@ static int cpufreq_proc_probe(struct platform_device *pdev)
 	proc_info->proc_dir = proc_create_single_data("cpumaxfreq", 0, NULL,
 			cpufreq_proc_show, proc_info);
 	if (!proc_info->proc_dir) {
-		dev_err(dev, "%s: failed to register with procfs.\n");
+		dev_err(dev, "%s: failed to register with procfs.\n", __func__);
 		ret = -ENOMEM;
 		goto free;
 	}

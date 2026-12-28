@@ -230,11 +230,12 @@ struct pmctl_msg *pmctrl_send_wait_ack_msg(unsigned int cmd, unsigned int id, un
 		memcpy(msg->data, data, sizeof(msg->data));
 
 	ack->status = SMD_EVENT_ERR;
+	atomic_set(&pmctrl->ack, 0);
 	ret = bridge_write(pmctrl->ch, (const char *)msg, sizeof(*msg));
 
 	while (1)
 	{
-		ret = wait_event_interruptible_timeout(pmctrl->wait,
+		ret = wait_event_timeout(pmctrl->wait,
 				atomic_read(&pmctrl->ack), SMD_MSG_TIMEOUT);
 
 		if (ret == 0)
@@ -286,7 +287,7 @@ static void pmctrl_read_notify(void *priv, unsigned int flags)
 	{
 		atomic_set(&pmctrl->ack, 1);
 		/* wake_up implementation works as memory barrier */
-		wake_up_interruptible_sync(&pmctrl->wait);
+		wake_up(&pmctrl->wait);
 	}
 }
 
@@ -328,17 +329,13 @@ int __init pmctl_init(void)
 	else
 	{
 		pmctrl->debug_log = (PM_DEBUG_LOG *)((char *)pmctrl->share_mem_base + LOG_BASE_OFFSET);
+		pmctrl->log_buffer = (char *)((char *)pmctrl->share_mem_base + LOG_BASE_OFFSET +
+					PM_DEBUG_RESERV_SIZE);
 		pmctrl->logEnable = 1;
 		if (pmctrl->debug_log->magic != 0xa3a4a5a6)
 		{
 			pmctl_debug("%s-->%d error\n", __func__, __LINE__);
 			pmctrl->debug_log->magic = 0xa3a4a5a6;
-			pmctrl->logEnable = 1;
-		}
-		else
-		{
-			pmctrl->log_buffer = (char *)((char *)pmctrl->share_mem_base + LOG_BASE_OFFSET +
-						PM_DEBUG_RESERV_SIZE);
 		}
 	}
 
@@ -351,7 +348,7 @@ int __init pmctl_init(void)
 	if (probe_status)
 	{
 		pmctl_debug("pmctrl open bridge channel(%d) error\n", probe_status);
-		return 0;
+		return probe_status;
 	}
 
 	kobj = kobject_create_and_add(ROOT_DIR, kernel_kobj);

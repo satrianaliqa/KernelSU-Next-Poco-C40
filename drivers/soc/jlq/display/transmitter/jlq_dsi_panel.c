@@ -201,7 +201,9 @@ void jlq_mipi_set_brightness(struct jlq_panel *panel,
 #if IS_ENABLED(CONFIG_JGKI)  
 void jlq_thermal_brightness_set(int value)
 {
-  pr_err("GC:brightness_set %s", __func__);
+  if (!g_panel)
+    return;
+  pr_debug("GC:brightness_set %s", __func__);
   jlq_mipi_set_brightness(g_panel, value);
   g_panel->bl_led.brightness = value;
 }
@@ -240,12 +242,12 @@ void jlq_panel_set_brightness(struct led_classdev *led_cdev,
 		jlq_mipi_set_brightness(panel, value);
 
 	if (value && !panel->bl_cur_level)
-		dev_err(dev, "brightness changed from 0 to %d\n", value);
+		dev_dbg(dev, "brightness changed from 0 to %d\n", value);
 
 	if (!value && panel->bl_cur_level)
-		dev_err(dev, "brightness changed from %d to 0\n", panel->bl_cur_level);
+		dev_dbg(dev, "brightness changed from %d to 0\n", panel->bl_cur_level);
 
-	dev_err(dev, "display: set brightness value = %d\n", value);
+	dev_dbg(dev, "display: set brightness value = %d\n", value);
 
 	//panel->bl_cur_level = value;
 }
@@ -585,7 +587,7 @@ static int jlq_panel_get_panel_cmds(struct jlq_panel *panel,
 	struct device *dev = &dsi->dev;
 
 	if (!cmds_name) {
-		dev_err(dev, "%s, cmds_name is null for %s\n", __func__);
+		dev_err(dev, "%s, cmds_name is null\n", __func__);
 		return -EINVAL;
 	}
 
@@ -2284,8 +2286,9 @@ static int jlq_panel_parse_esd_err_irq_info(struct jlq_panel *panel)
        }
 
        esd_info->esd_err_irq = gpio_to_irq(esd_info->esd_err_irq_gpio);
-       rc = devm_request_irq(dev, esd_info->esd_err_irq,
-                       jlq_panel_esd_err_irq_handle, 0, "panel_esd", panel);
+       rc = devm_request_threaded_irq(dev, esd_info->esd_err_irq, NULL,
+                       jlq_panel_esd_err_irq_handle, IRQF_ONESHOT,
+                       "panel_esd", panel);
        if (rc) {
                rc = -EIO;
                dev_err(dev, "request panel esd irq failed\n");

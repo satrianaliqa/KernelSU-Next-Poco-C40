@@ -3760,6 +3760,9 @@ irq_retry:
 
 		dwc2_writel(hsotg, GINTSTS_USBRST, GINTSTS);
 
+		if (hsotg->lx_state == DWC2_L2)
+			hsotg->lx_state = DWC2_L0;
+
 		/* Report disconnection if it is not already done. */
 		dwc2_hsotg_disconnect(hsotg);
 
@@ -4623,6 +4626,9 @@ static int dwc2_hsotg_pullup(struct usb_gadget *gadget, int is_on)
 		/* Enable ACG feature in device mode,if supported */
 		dwc2_enable_acg(hsotg);
 		dwc2_hsotg_core_connect(hsotg);
+#ifdef CONFIG_JLQ_USB_DWC2
+		dwc2_enable_global_interrupts(hsotg);
+#endif
 	} else {
 		dwc2_hsotg_core_disconnect(hsotg);
 #ifdef CONFIG_JLQ_USB_DWC2

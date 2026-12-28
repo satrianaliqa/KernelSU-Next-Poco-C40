@@ -78,6 +78,7 @@ static void susfs_restore_creds(const struct cred *orig_cred) {
 /* sus_path */
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 DEFINE_STATIC_KEY_FALSE(susfs_has_sus_path);
+DEFINE_STATIC_KEY_FALSE(susfs_has_sus_path_loop);
 DEFINE_STATIC_SRCU(susfs_srcu_sus_path_loop);
 static DEFINE_MUTEX(susfs_mutex_lock_sus_path);
 static LIST_HEAD(LH_SUS_PATH_LOOP);
@@ -177,6 +178,8 @@ void susfs_add_sus_path_loop(void __user **user_info) {
 	}
 	list_add_tail_rcu(&new_list->list, &LH_SUS_PATH_LOOP);
 	mutex_unlock(&susfs_mutex_lock_sus_path);
+	if (!static_key_enabled(&susfs_has_sus_path_loop))
+		static_branch_enable(&susfs_has_sus_path_loop);
 	if (!static_key_enabled(&susfs_has_sus_path))
 		static_branch_enable(&susfs_has_sus_path);
 	SUSFS_LOGI("target_pathname: '%s', is successfully added to LH_SUS_PATH_LOOP\n", new_list->target_pathname);
@@ -236,9 +239,9 @@ static inline bool is_i_uid_not_allowed(uid_t i_uid) {
  *   since the uid of path like /sdcard/TWRP will be the uid of your MediaProvider module.
  */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
-bool susfs_is_inode_sus_path(struct mnt_idmap* idmap, struct inode *inode)
+bool __susfs_is_inode_sus_path(struct mnt_idmap* idmap, struct inode *inode)
 #else
-bool susfs_is_inode_sus_path(struct inode *inode)
+bool __susfs_is_inode_sus_path(struct inode *inode)
 #endif
 {
 	struct fuse_inode *fi = NULL;
@@ -327,7 +330,7 @@ out_copy_to_user:
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 DEFINE_STATIC_KEY_FALSE(susfs_has_sus_kstat);
 static DEFINE_MUTEX(susfs_mutex_lock_sus_kstat);
-static DEFINE_HASHTABLE(SUS_KSTAT_HLIST, 14);
+static DEFINE_HASHTABLE(SUS_KSTAT_HLIST, 10);
 
 extern int calculate_f_flags_wrapper(struct vfsmount *mnt);
 extern int statfs_by_dentry_wrapper(struct dentry *dentry, struct kstatfs *buf);
@@ -368,6 +371,10 @@ static int susfs_mark_inode_sus_kstat(char *target_pathname, struct st_susfs_sus
 		new_entry->target_dev = fi->inode.i_sb->s_dev;
 		new_entry->spoofed_mnt_id = susfs_get_non_sus_mnt_id_from_mnt(real_mount(path.mnt));
 		no_sus_vfsmnt = susfs_get_non_sus_vfsmnt_from_vfsmnt(path.mnt);
+		if (!no_sus_vfsmnt) {
+			err = -ENOENT;
+			goto out_path_put_path;
+		}
 		err = statfs_by_dentry_wrapper(no_sus_vfsmnt->mnt_root, &new_entry->spoofed_kstatfs);
 		if (!err)
 			new_entry->spoofed_kstatfs.f_flags = calculate_f_flags_wrapper(no_sus_vfsmnt);
@@ -391,6 +398,10 @@ static int susfs_mark_inode_sus_kstat(char *target_pathname, struct st_susfs_sus
 	new_entry->target_dev = inode->i_sb->s_dev;
 	new_entry->spoofed_mnt_id = susfs_get_non_sus_mnt_id_from_mnt(real_mount(path.mnt));
 	no_sus_vfsmnt = susfs_get_non_sus_vfsmnt_from_vfsmnt(path.mnt);
+	if (!no_sus_vfsmnt) {
+		err = -ENOENT;
+		goto out_path_put_path;
+	}
 	err = statfs_by_dentry_wrapper(no_sus_vfsmnt->mnt_root, &new_entry->spoofed_kstatfs);
 	if (!err)
 		new_entry->spoofed_kstatfs.f_flags = calculate_f_flags_wrapper(no_sus_vfsmnt);
@@ -971,13 +982,15 @@ void susfs_spoof_cmdline_or_bootconfig(struct seq_file *m) {
 /* open_redirect */
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 static DEFINE_MUTEX(susfs_mutex_lock_open_redirect);
-static DEFINE_HASHTABLE(OPEN_REDIRECT_HLIST, 14);
+static DEFINE_HASHTABLE(OPEN_REDIRECT_HLIST, 10);
 DEFINE_SRCU(susfs_srcu_open_redirect);
 
 void susfs_add_open_redirect(void __user **user_info) {
 	struct st_susfs_open_redirect *info;
 	struct st_susfs_open_redirect_hlist *new_entry_target, *new_entry_redirected;
 	struct st_susfs_open_redirect_hlist *tmp_entry, *tmp_entry_target = NULL, *tmp_entry_redirected = NULL;
+	char old_redirected_pathname[SUSFS_MAX_LEN_PATHNAME];
+	bool clear_old_redirected = false;
 	struct hlist_node *tmp_hlist_node;
 	struct path target_path, redirected_path;
 	struct inode *target_inode, *redirected_inode;
@@ -1140,14 +1153,31 @@ void susfs_add_open_redirect(void __user **user_info) {
 	/* Insert replacements before unlinking old entries so SRCU readers never observe a gap. */
 	hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_target->node, new_entry_target->target_ino);
 	hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry_redirected->node, new_entry_redirected->target_ino);
-	if (tmp_entry_redirected)
+	if (tmp_entry_redirected) {
+		if (strcmp(tmp_entry_redirected->info.target_pathname, info->redirected_pathname)) {
+			strscpy(old_redirected_pathname, tmp_entry_redirected->info.target_pathname,
+				sizeof(old_redirected_pathname));
+			clear_old_redirected = true;
+		}
 		hash_del_rcu(&tmp_entry_redirected->node);
+	}
 	if (tmp_entry_target)
 		hash_del_rcu(&tmp_entry_target->node);
 	// we need to mark both target and redirected path inode just for spoofing readlink as well
 	set_bit(AS_FLAGS_OPEN_REDIRECT, &redirected_inode->i_mapping->flags);
 	set_bit(AS_FLAGS_OPEN_REDIRECT, &target_inode->i_mapping->flags);
 	mutex_unlock(&susfs_mutex_lock_open_redirect);
+	if (clear_old_redirected) {
+		struct path old_path;
+
+		if (!kern_path(old_redirected_pathname, 0, &old_path)) {
+			struct inode *old_inode = d_backing_inode(old_path.dentry);
+
+			if (old_inode && old_inode->i_mapping)
+				clear_bit(AS_FLAGS_OPEN_REDIRECT, &old_inode->i_mapping->flags);
+			path_put(&old_path);
+		}
+	}
 	if (tmp_entry_target || tmp_entry_redirected) {
 		synchronize_srcu(&susfs_srcu_open_redirect);
 		kfree(tmp_entry_redirected);
@@ -2145,6 +2175,19 @@ static int susfs_sdcard_monitor_fn(void *data)
 		if (grp)
 			fsnotify_destroy_group(grp);
 		goto out_disable_flag;
+	}
+
+	{
+		struct path tmp_path;
+
+		if (!kern_path(SDCARD_ANDROID_PATH, LOOKUP_FOLLOW, &tmp_path)) {
+			path_put(&tmp_path);
+			if (!test_and_set_bit(0, &sdcard_cleanup_scheduled)) {
+				SUSFS_LOGI("'%s' already decrypted, deferring cleanup for 5 seconds\n",
+					   SDCARD_ANDROID_PATH);
+				queue_delayed_work(system_unbound_wq, &sdcard_cleanup_dwork, 5 * HZ);
+			}
+		}
 	}
 
 	SUSFS_LOGI("ret: %d\n", ret);

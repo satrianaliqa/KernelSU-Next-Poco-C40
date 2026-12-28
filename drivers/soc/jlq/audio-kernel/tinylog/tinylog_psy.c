@@ -116,15 +116,15 @@ static ssize_t jlq_log_app_set_store(struct kobject *kobj,
 	struct kobj_attribute *attr,
 	const char *buf, size_t count)
 {
-	uint32_t app_id, enable, in_buf_level, ex_buf_level;
+	uint32_t app_id = 0, enable = 0, in_buf_level = 0, ex_buf_level = 0;
 	int ret = 0;
-
-	struct app_info *app = &log_priv->jlq_app_info;
+	struct app_info *app;
 
 	if (log_priv == NULL) {
 		pr_err("%s: adsp psy was not specified\n", __func__);
 		return -EINVAL;
 	}
+	app = &log_priv->jlq_app_info;
 
 	if (log_priv->log_state != RUNNING) {
 		pr_err("%s: log module is not enable, log_state = %d.\n",
@@ -132,8 +132,9 @@ static ssize_t jlq_log_app_set_store(struct kobject *kobj,
 		return count;
 	}
 
-	sscanf(buf, "%10d %10d %10d %10d %10d",
-		&app_id, &enable, &in_buf_level, &ex_buf_level);
+	if (sscanf(buf, "%10u %10u %10u %10u",
+		   &app_id, &enable, &in_buf_level, &ex_buf_level) != 4)
+		return -EINVAL;
 
 	pr_info("%s: app_id = %d, enable = %d, in_buf_level = %d, ex_buf_level = %d, count = %d.\n",
 		__func__, app_id, enable, in_buf_level, ex_buf_level, (int)count);
@@ -236,7 +237,7 @@ static ssize_t jlq_log_app_message_level_show(struct kobject *kobj,
 
 	for (i = 0; i < APP_ID_MAX; i++) {
 		for (j = 0; j < MID_MAX; j++) {
-			count += sprintf(&buf[count],
+			count += scnprintf(buf + count, PAGE_SIZE - count,
 				"app_id = %d, module_id = %d log_level = %d\n",
 				i,
 				j,

@@ -201,7 +201,14 @@ struct st_susfs_version {
 /* sus_path */
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 extern struct static_key_false susfs_has_sus_path;
-bool susfs_is_inode_sus_path(struct inode *inode);
+extern struct static_key_false susfs_has_sus_path_loop;
+bool __susfs_is_inode_sus_path(struct inode *inode);
+static inline bool susfs_is_inode_sus_path(struct inode *inode)
+{
+	if (!static_branch_unlikely(&susfs_has_sus_path))
+		return false;
+	return __susfs_is_inode_sus_path(inode);
+}
 bool susfs_is_ino_sus_path(struct super_block *sb, unsigned long ino);
 void susfs_add_sus_path(void __user **user_info);
 void susfs_add_sus_path_loop(void __user **user_info);

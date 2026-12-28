@@ -28,6 +28,7 @@
 #include "fpc1020.h"
 
 static struct fpc_ree_dev g_ree_dev;
+static DEFINE_MUTEX(fpc_ree_lock);
 
 static int fpc_ree_open(struct inode *inode, struct file *filp)
 {
@@ -50,13 +51,16 @@ static long fpc_ree_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 	u32    hz;
 	int    status = 0;
 	struct spi_message msg;
-	struct spi_transfer spi_t;
+	struct spi_transfer spi_t = {};
 	struct spi_ioc_transfer spi_buf;
 	struct spi_device *spi = g_ree_dev.spidev;
 
+	if (!spi)
+		return -ENODEV;
+
 	switch (cmd) {
 	case SPI_IOC_WR_MAX_SPEED_HZ:
-		status = __get_user(hz, (__u32 __user *)arg);
+		status = get_user(hz, (__u32 __user *)arg);
 		if (status == 0 && hz > 0) {
 			spi->max_speed_hz = hz;
 			status = spi_setup(spi);
@@ -67,8 +71,8 @@ static long fpc_ree_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 		}
 		break;
 	default:
-		memset(g_ree_dev.tx_buf, 0, FPC_REE_BUF_SIZE);
-		memset(g_ree_dev.rx_buf, 0, FPC_REE_BUF_SIZE);
+		if (!g_ree_dev.tx_buf || !g_ree_dev.rx_buf)
+			return -ENOMEM;
 		status = copy_from_user(&spi_buf, (struct spi_ioc_transfer __user *)arg, sizeof(struct spi_ioc_transfer));
 		if (status != 0) {
 			pr_err("%s err copy_from_user status = %d\n", __func__, status);
@@ -78,8 +82,12 @@ static long fpc_ree_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 			pr_err("%s err spi_buf.len = %d\n", __func__, spi_buf.len);
 			return -EFAULT;
 		}
+		mutex_lock(&fpc_ree_lock);
+		memset(g_ree_dev.tx_buf, 0, FPC_REE_BUF_SIZE);
+		memset(g_ree_dev.rx_buf, 0, FPC_REE_BUF_SIZE);
 		status = copy_from_user(g_ree_dev.tx_buf, (const u8 __user *)(uintptr_t)spi_buf.tx_buf, spi_buf.len);
 		if (status != 0) {
+			mutex_unlock(&fpc_ree_lock);
 			pr_err("%s err copy_from_user status = %d\n", __func__, status);
 			return -EFAULT;
 		}
@@ -91,16 +99,19 @@ static long fpc_ree_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 		spi_message_add_tail(&spi_t, &msg);
 		status = spi_sync(spi, &msg);
 		if (status != 0) {
+			mutex_unlock(&fpc_ree_lock);
 			pr_err("%s err spi_sync status = %d\n", __func__, status);
 			return -EFAULT;
 		}
 		if (spi_t.rx_buf) {
 			status = copy_to_user((u8 __user *) (uintptr_t) spi_buf.rx_buf, spi_t.rx_buf, spi_buf.len);
 			if (status != 0) {
+				mutex_unlock(&fpc_ree_lock);
 				pr_err("%s err copy_to_user status = %d\n", __func__, status);
 				return -EFAULT;
 			}
 		}
+		mutex_unlock(&fpc_ree_lock);
 		break;
 	}
 	return status;

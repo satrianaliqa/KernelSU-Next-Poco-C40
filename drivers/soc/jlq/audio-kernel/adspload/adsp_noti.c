@@ -51,20 +51,19 @@ static struct submod_notif_info *_notif_find_submod(const char *submod_name)
 {
     struct submod_notif_info *submod;
 
-    //mutex_lock(&notif_lock);
     list_for_each_entry(submod, &submod_list, list)
-    if (!strcmp(submod->name, submod_name)) {
-        mutex_unlock(&notif_lock);
-        return submod;
-    }
-    //mutex_unlock(&notif_lock);
+        if (!strcmp(submod->name, submod_name))
+            return submod;
 
     return NULL;
 }
 
-static void *_notif_add_submod(const char *submod_name)
+static void *_notif_add_submod(const char *submod_name, bool *already_exists)
 {
     struct submod_notif_info *submod = NULL;
+
+    if (already_exists)
+        *already_exists = false;
 
     if (!submod_name) {
         goto done;
@@ -74,6 +73,8 @@ static void *_notif_add_submod(const char *submod_name)
 
     submod = _notif_find_submod(submod_name);
     if (submod) {
+        if (already_exists)
+            *already_exists = true;
         mutex_unlock(&notif_lock);
         goto done;
     }
@@ -96,28 +97,25 @@ done:
     return submod;
 }
 
-static void *_notif_del_submod(const char *submod_name)
+static void _notif_del_submod(const char *submod_name)
 {
     struct submod_notif_info *submod = NULL;
 
     if (!submod_name)
-        goto done;
+        return;
 
     mutex_lock(&notif_lock);
 
     submod = _notif_find_submod(submod_name);
     if (!submod) {
         mutex_unlock(&notif_lock);
-        goto done;
+        return;
     }
 
     list_del(&submod->list);
     kfree(submod);
 
     mutex_unlock(&notif_lock);
-
-done:
-    return submod;
 }
 
 
@@ -125,15 +123,13 @@ void *adsp_submod_notif_register(
     const char *submod_name, struct notifier_block *nb)
 {
     int ret;
-    struct submod_notif_info *submod = _notif_find_submod(submod_name);
+    bool already_exists = false;
+    struct submod_notif_info *submod = _notif_add_submod(submod_name, &already_exists);
 
-    if (!submod) {
-        submod = (struct submod_notif_info *)
-                 _notif_add_submod(submod_name);
+    if (!submod)
+        return ERR_PTR(-EINVAL);
 
-        if (!submod)
-            return ERR_PTR(-EINVAL);
-    } else {
+    if (already_exists) {
         pr_err(MSG_TAG"%s, (%s) has been registered!\n", __func__, submod_name);
         return submod;
     }

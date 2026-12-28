@@ -121,7 +121,7 @@ static int jlq_blklog_buffer_out(struct jlq_blklog_dev_s *blklog_dev,
 	remain_len = MIN(valid_len - offset, *len);
 	copy_off = head->Flag & JLQFLOGFLAG_FULL ? head->Pos : 0;
 	copy_off += offset;
-	if (copy_off > head->BufferMaxSize)
+	if (copy_off >= head->BufferMaxSize)
 		copy_off -= head->BufferMaxSize;
 
 	if (remain_len && copy_off >= head->Pos) {
@@ -227,12 +227,14 @@ static int jlq_blklog_update_head(struct jlq_blklog_dev_s *blklog_dev)
 }
 
 static const char devname[] = "/dev/jlq-blklog";
+#define JLQ_BLKLOG_BDEV_MODE (FMODE_READ | FMODE_WRITE | FMODE_EXCL)
+
 static int jlq_blklog_blk_init(struct jlq_blklog_dev_s *blklog_dev)
 {
 #ifndef MODULE
 	dev_t devt;
 #endif
-	const fmode_t mode = FMODE_READ | FMODE_WRITE | FMODE_EXCL;
+	const fmode_t mode = JLQ_BLKLOG_BDEV_MODE;
 	struct block_device *bdev;
 
 	/* Get a handle on the device */
@@ -470,14 +472,14 @@ static int jlq_blklog_attr_init(struct jlq_blklog_dev_s *blklog_dev)
 
 	temp_attr = &blklog_dev->clean_attr;
 	temp_attr->attr.name = "clean";
-	temp_attr->attr.mode = 0222;
+	temp_attr->attr.mode = 0200;
 	temp_attr->store = log_clean_store;
 	sysfs_attr_init(&temp_attr->attr);
 	blklog_dev->attrs[index++] = &temp_attr->attr;
 
 	temp_attr = &blklog_dev->update_attr;
 	temp_attr->attr.name = "update";
-	temp_attr->attr.mode = 0222;
+	temp_attr->attr.mode = 0200;
 	temp_attr->store = time_update_store;
 	sysfs_attr_init(&temp_attr->attr);
 	blklog_dev->attrs[index++] = &temp_attr->attr;
@@ -544,27 +546,46 @@ static int jlq_blklog_probe(struct platform_device *pdev)
 	ret = jlq_blklog_data_init(blklog_dev);
 	if (ret < 0) {
 		dev_err(blklog_dev->dev, "jlq_blklog_data_init ret %d\n", ret);
-		return ret;
+		goto err_bdev;
 	}
 	dev_set_drvdata(&pdev->dev, blklog_dev);
 	ret = jlq_blklog_binattr_init(blklog_dev);
 	if (ret < 0) {
 		dev_err(blklog_dev->dev, "jlq_blklog_binattr_init ret %d\n", ret);
-		return ret;
+		goto err_bdev;
 	}
 	ret = jlq_blklog_attr_init(blklog_dev);
 	if (ret < 0) {
 		dev_err(blklog_dev->dev, "jlq_blklog_attr_init ret %d\n", ret);
-		return ret;
+		goto err_bdev;
 	}
 	ret = jlq_blklog_sysfs_init(blklog_dev);
 	if (ret < 0) {
 		dev_err(blklog_dev->dev, "jlq_blklog_sysfs_init ret %d\n", ret);
-		return ret;
+		goto err_bdev;
 	}
 	blklog_dev->reboot_nb.notifier_call = jlq_blklog_reboot_notifier;
 	blklog_dev->reboot_nb.priority = INT_MAX - 1;
 	register_reboot_notifier(&blklog_dev->reboot_nb);
+	return 0;
+
+err_bdev:
+	blkdev_put(blklog_dev->bdev, JLQ_BLKLOG_BDEV_MODE);
+	return ret;
+}
+
+static int jlq_blklog_remove(struct platform_device *pdev)
+{
+	struct jlq_blklog_dev_s *blklog_dev = dev_get_drvdata(&pdev->dev);
+
+	if (!blklog_dev)
+		return 0;
+
+	unregister_reboot_notifier(&blklog_dev->reboot_nb);
+	if (blklog_dev->node_kobj)
+		kobject_put(blklog_dev->node_kobj);
+	if (blklog_dev->bdev)
+		blkdev_put(blklog_dev->bdev, JLQ_BLKLOG_BDEV_MODE);
 	return 0;
 }
 
@@ -578,6 +599,7 @@ MODULE_DEVICE_TABLE(of, jlq_blklog_match);
 
 static struct platform_driver jlq_blklog_driver = {
 	.probe = jlq_blklog_probe,
+	.remove = jlq_blklog_remove,
 	.driver = {
 		.name = "jlq-blk-log",
 		.of_match_table = jlq_blklog_match,
