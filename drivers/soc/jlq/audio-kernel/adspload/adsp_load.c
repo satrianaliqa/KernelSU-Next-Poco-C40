@@ -284,9 +284,16 @@ static ssize_t adsp_ssr_store(struct kobject *kobj,
 {
     int ssr_command = 0;
     struct subsys_device *adsp_dev = NULL;
-    struct platform_device *pdev = (struct platform_device *)drvdata->pdev;
-    AdspLoadDrvData *privdata = (AdspLoadDrvData *)platform_get_drvdata(pdev);
+    struct platform_device *pdev;
+    AdspLoadDrvData *privdata;
     int rc;
+
+    if (!drvdata || !drvdata->pdev) {
+        pr_err("drvdata is null\n");
+        return -ENODEV;
+    }
+    pdev = (struct platform_device *)drvdata->pdev;
+    privdata = (AdspLoadDrvData *)platform_get_drvdata(pdev);
 
     if (kstrtoint(buf, 10, &ssr_command) < 0)
         return -EINVAL;
@@ -351,7 +358,7 @@ static int adsp_load_notifier_service_cb(struct notifier_block *this,
     //struct platform_device *pdev = (struct platform_device *)drvdata->pdev;
     static int adsp_restart_flag = 0;
 
-    pr_crit(MSG_TAG"%s: opcode 0x%lx\n", __func__, opcode);
+    pr_info(MSG_TAG"%s: opcode 0x%lx\n", __func__, opcode);
 
     switch (opcode) {
     case SUBSYS_BEFORE_SHUTDOWN:
@@ -425,7 +432,7 @@ static int mdm_state_notifier_cb(struct notifier_block *this,
     static int modem_restart_flag = 0;
     int delay_count = 20000 * 1000; //>5ms
 
-    pr_crit(MSG_TAG"%s: opcode 0x%lx\n", __func__, opcode);
+    pr_info(MSG_TAG"%s: opcode 0x%lx\n", __func__, opcode);
 
     switch (opcode) {
     case SUBSYS_BEFORE_SHUTDOWN:

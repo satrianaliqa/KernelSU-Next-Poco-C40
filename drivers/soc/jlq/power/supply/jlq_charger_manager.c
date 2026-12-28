@@ -1734,7 +1734,7 @@ static void jcm_charging_dbg_record_work(struct work_struct *work)
 	jcm_get_ibus_uA(cm, &ibus);
 	fcc = charger->set_current;
 	fcv = charger->set_volt;
-	pr_emerg("JCMREC: OCV:%d Volt:%d Cur:%d BSoc:%d Ssoc:%d Msoc:%d Cnow:%d Cfull:%d Chg:%d ibus:%d vbus:%d fcv:%d fcc:%d fccEf:%s ChgS:%d ChgEf:%s",
+	pr_debug("JCMREC: OCV:%d Volt:%d Cur:%d BSoc:%d Ssoc:%d Msoc:%d Cnow:%d Cfull:%d Chg:%d ibus:%d vbus:%d fcv:%d fcc:%d fccEf:%s ChgS:%d ChgEf:%s",
 		bat_ocv, bat_volt, cur_now, bat_soc, sys_soc, msoc,charge_now, charge_full,
 		chg_stat, ibus, usb_input_volt, fcv, fcc, fcc_client, !dischg_stat, dischg_client);
 	if (charger->dbg_work_s != 0 && charger->dbg_work_s < 600)
@@ -2986,7 +2986,7 @@ static ssize_t jcm_dbg_work_store(struct device *dev,
 	int ret;
 	unsigned int dbg_work_s;
 
-	ret = kstrtoint(buf, 0, &dbg_work_s);
+	ret = kstrtouint(buf, 0, &dbg_work_s);
 	if (ret < 0) {
 		charger->dbg_work_s = 0;
 		return  -EINVAL;
@@ -4037,7 +4037,8 @@ static void jcm_suspend_complete(struct device *dev)
 	/* Re-enqueue delayed work (soc update) */
 	jcm_update_soc_resume(cm);
 	if (cm->charger->dbg_work_s)
-		schedule_delayed_work(&cm->charger->dbg_pr_work, 0);
+		schedule_delayed_work(&cm->charger->dbg_pr_work,
+				msecs_to_jiffies(cm->charger->dbg_work_s * 1000));
 	device_set_wakeup_capable(cm->dev, false);
 }
 

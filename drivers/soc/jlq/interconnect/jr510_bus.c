@@ -521,13 +521,13 @@ static void bus_dump(struct clk *clk, unsigned long rate,
 	struct bus_info *businfo = &bus_info;
 	unsigned int i;
 	char buf[200];
-	char *p = buf;
+	size_t off = 0;
 
-	for (i = 0; i < count; i++) {
-		sprintf(p, "%8lu mv,", (opp->supplies[i].u_volt / 1000));
-		p = buf + strlen(buf);
-	}
-	sprintf(p, "\n");
+	for (i = 0; i < count && off < sizeof(buf); i++)
+		off += scnprintf(buf + off, sizeof(buf) - off, "%8lu mv,",
+				 (opp->supplies[i].u_volt / 1000));
+	if (off < sizeof(buf))
+		scnprintf(buf + off, sizeof(buf) - off, "\n");
 
 	mutex_lock(&businfo->mutex);
 	if (businfo->logbuf)
@@ -544,12 +544,16 @@ static void bus_log_start(unsigned int start)
 
 	mutex_lock(&businfo->mutex);
 	if (start) {
-		businfo->logbuf = ipc_log_context_create(BUS_IPC_LOG_PAGES, "bus", 0);
-		if (!businfo->logbuf)
-			pr_err("create bus log buf failed\n");
+		if (!businfo->logbuf) {
+			businfo->logbuf = ipc_log_context_create(BUS_IPC_LOG_PAGES, "bus", 0);
+			if (!businfo->logbuf)
+				pr_debug("create bus log buf failed\n");
+		}
 	} else {
-		ipc_log_context_destroy(businfo->logbuf);
-		businfo->logbuf = NULL;
+		if (businfo->logbuf) {
+			ipc_log_context_destroy(businfo->logbuf);
+			businfo->logbuf = NULL;
+		}
 	}
 	mutex_unlock(&businfo->mutex);
 
@@ -568,7 +572,7 @@ static ssize_t bus_debug_write(struct file *filp,
 	if (copy_from_user(buf, buffer, cnt))
 		return -EFAULT;
 	buf[cnt] = '\0';
-	if (kstrtoint(buf, 0, &start)) {
+	if (kstrtouint(buf, 0, &start)) {
 		pr_info("Please input 1 for start or 0 for stop!\n");
 		return count;
 	}
@@ -594,22 +598,37 @@ static const struct file_operations bus_debug_fops = {
 
 static void bus_log_init(void)
 {
+	static DEFINE_MUTEX(bus_log_init_lock);
+	static bool bus_log_inited;
 	struct bus_info *businfo = &bus_info;
 
-	businfo->dir = debugfs_create_dir("bus_debug", NULL);
-	if (!businfo->dir)
-		return;
-
-	if (!debugfs_create_file("log_enable", 0644,
-			businfo->dir, NULL, &bus_debug_fops)) {
-		debugfs_remove_recursive(businfo->dir);
-		businfo->dir = NULL;
+	mutex_lock(&bus_log_init_lock);
+	if (bus_log_inited) {
+		mutex_unlock(&bus_log_init_lock);
 		return;
 	}
 
 	mutex_init(&businfo->mutex);
+	businfo->dir = debugfs_create_dir("bus_debug", NULL);
+	if (IS_ERR_OR_NULL(businfo->dir)) {
+		businfo->dir = NULL;
+		bus_log_inited = true;
+		mutex_unlock(&bus_log_init_lock);
+		return;
+	}
+
+	if (IS_ERR_OR_NULL(debugfs_create_file("log_enable", 0644,
+			businfo->dir, NULL, &bus_debug_fops))) {
+		debugfs_remove_recursive(businfo->dir);
+		businfo->dir = NULL;
+		bus_log_inited = true;
+		mutex_unlock(&bus_log_init_lock);
+		return;
+	}
 
 	bus_log_start(true);
+	bus_log_inited = true;
+	mutex_unlock(&bus_log_init_lock);
 }
 
 /**

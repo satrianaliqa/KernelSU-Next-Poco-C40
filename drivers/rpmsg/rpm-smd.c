@@ -1481,7 +1481,7 @@ static int smd_mask_receive_interrupt(bool mask,
 	if (!irq_chip)
 		return -ENODEV;
 
-	pr_err("%s syscnt 0x%lx\n", mask ? "mask" : "unmask",
+	pr_debug("%s syscnt 0x%lx\n", mask ? "mask" : "unmask",
 		arch_timer_read_counter());
 	if (mask) {
 		irq_chip->irq_mask(irq_data);
